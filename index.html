@@ -1574,13 +1574,16 @@
           }
 
           if (rawAns || stepsArr.length > 0) {
+            const explicitMatchedSop = data?.matched_sop && data.matched_sop.sop_id
+              ? data.matched_sop
+              : (groundedIds.length > 0 ? ((candidates || []).find(m => String(m?.item?.sop_id || '') === groundedIds[0])?.item || null) : null);
             return {
               text: ansOrJoin(rawAns, stepsArr),
               steps: stepsArr,
-              match_status: 'MATCHED',
+              match_status: groundedIds.length > 0 ? 'MATCHED' : 'NO_MATCH',
               grounded_sop_ids: groundedIds,
-              matched_sop_id: groundedIds[0] || String(data?.matched_sop_id || ''),
-              matched_sop: data?.matched_sop || (candidates[0]?.item || null),
+              matched_sop_id: groundedIds[0] || 'NO_MATCH',
+              matched_sop: explicitMatchedSop,
               category: data?.category || '',
               escalation: data?.escalation || '',
               source: data?.model_used ? `RAG + ${data.model_used}` : 'Supabase RAG + Groq'
@@ -1591,18 +1594,17 @@
         console.warn("Edge Function RAG 呼叫異常，改由備援通道處理:", e);
       }
 
-      // 未在前端保存 Groq API Key；若 Edge Function 無法連線則改由已檢索知識庫步驟或一般排查引導接手
+      // 後端未提供實際引用來源時不自動補入候選 ID 或冒充已命中，保留未提供來源狀態
       if (hasRefs && refSummary) {
-        const firstSteps = parseStepsToArray(candidates[0].item.safe_steps || '');
-        if (firstSteps.length > 0) {
-          return {
-            text: firstSteps.map((s, i) => `${i + 1}. ${s}`).join('\n'),
-            steps: firstSteps,
-            matched_sop_id: candidates[0].item.sop_id,
-            matched_sop: candidates[0].item,
-            source: 'kb_solutions Context'
-          };
-        }
+        return {
+          text: '',
+          steps: [],
+          match_status: 'NO_MATCH',
+          grounded_sop_ids: [],
+          matched_sop_id: 'NO_MATCH',
+          matched_sop: null,
+          source: 'UNGROUNDED_CANDIDATES_ONLY'
+        };
       }
 
       return null;
@@ -3711,7 +3713,7 @@ ${stepsText}
       const traceId = `TRC-${currentSessionId}-${sId}`;
       const groundedIds = Array.isArray(inquiryContext.actualQuotedSopIds) && inquiryContext.actualQuotedSopIds.length > 0
         ? inquiryContext.actualQuotedSopIds.map(String).filter(Boolean)
-        : (inquiryContext.matchedSop?.sop_id && !['NO_MATCH', 'GROQ-SYMPTOM', 'GROQ-IMG', 'GROQ-DEEP', 'GENERAL-FALLBACK'].includes(String(inquiryContext.matchedSop.sop_id)) ? [String(inquiryContext.matchedSop.sop_id)] : []);
+        : [];
       const problemDescWithSageSignal = userReportedMulti
         ? `${document.getElementById('simple_problem').value}\n【SAGE 參考訊號】：使用者回報多人受影響（待確認，30分鐘內同類案件數：${recentSimilarCount}）`
         : `${document.getElementById('simple_problem').value}\n【SAGE 30分鐘內同類案件數】：${recentSimilarCount} 筆`;
@@ -5457,6 +5459,23 @@ ${stepsText}
       });
     }
 
+    function formatSageDayTag(rawTime) {
+      const d = new Date(rawTime || Date.now());
+      if (Number.isNaN(d.getTime())) return 'UNKNOWN-DAY';
+      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    }
+
+    function buildSageClusterKey(tenant, topic, unit, rawTime, isRecovery = false, isPending = false, suffix = '') {
+      const { t3 } = getSageRuleThresholds();
+      const winMs = Math.max(1, t3) * 60 * 1000;
+      const ms = new Date(rawTime || Date.now()).getTime() || Date.now();
+      const dayTag = formatSageDayTag(ms);
+      const winBucket = String(Math.floor(ms / winMs));
+      const stateTag = isRecovery ? '已恢復' : (isPending ? '待確認' : 'ACTIVE');
+      const extra = suffix ? `__${suffix}` : '';
+      return `${tenant}__${topic}__${unit}__${dayTag}__W${winBucket}__${stateTag}${extra}`;
+    }
+
     function buildRuleCandidateGroups(ticketsRows = [], chatRows = [], notifRows = []) {
       const clusterMap = new Map();
 
@@ -5466,14 +5485,8 @@ ${stepsText}
         const topic = classifySageTopic(desc);
         const sig = inspectEvidenceSignals(t.problem_description || '');
         const unit = t.company_plant || t.location || '未標示單位';
-        const errCodePart = String(t.error_code || '').trim().toUpperCase() || 'NOERR';
-        const kwPart = Array.isArray(t.keywords) && t.keywords[0] ? String(t.keywords[0]).trim() : (t.device_model || 'GENERAL');
-        const tMs = new Date(t.created_at || t.call_time || Date.now()).getTime() || Date.now();
-        const { t3 } = getSageRuleThresholds();
-        const winMs = Math.max(1, t3) * 60 * 1000;
-        const winBucket = String(Math.floor(tMs / winMs));
-        const bucketSuffix = sig.hasRecovery ? `${unit}__已恢復` : (sig.isGenericOnly ? `${unit}__待確認` : unit);
-        const key = `${tenant}__${topic}__${errCodePart}__${kwPart}__${bucketSuffix}__W${winBucket}`;
+        const refTime = t.created_at || t.call_time || new Date().toISOString();
+        const key = buildSageClusterKey(tenant, topic, unit, refTime, sig.hasRecovery, sig.isGenericOnly && !sig.hasRecovery);
 
         if (!clusterMap.has(key)) {
           clusterMap.set(key, {
@@ -5494,7 +5507,7 @@ ${stepsText}
             aiSummary: '',
             recommendedAction: '',
             modelUsed: 'rule-engine',
-            latestTime: t.created_at || t.call_time || new Date().toISOString()
+            latestTime: refTime
           });
         }
         const grp = clusterMap.get(key);
@@ -5506,8 +5519,8 @@ ${stepsText}
         if (sig.hasRecovery) {
           grp.counterEvidence = '包含已恢復或已排除描述，已隔離避免誤判連鎖';
         }
-        if (new Date(t.created_at || 0) > new Date(grp.latestTime || 0)) {
-          grp.latestTime = t.created_at;
+        if (new Date(refTime) > new Date(grp.latestTime || 0)) {
+          grp.latestTime = refTime;
         }
       });
 
@@ -5528,19 +5541,13 @@ ${stepsText}
         const tenant = resolveRowTenantId(c);
         const topic = classifySageTopic(content);
         const unit = c.company ? `${c.company}${c.jurisdiction ? ` (${c.jurisdiction})` : ''}` : (c.jurisdiction || '一般單位');
-        const cMs = new Date(c.created_at || Date.now()).getTime() || Date.now();
-        const { t3: chatWinMin } = getSageRuleThresholds();
-        const chatWinMs = Math.max(1, chatWinMin) * 60 * 1000;
-        const winBucket = String(Math.floor(cMs / chatWinMs));
-        let matchedKey = null;
-        for (const [k, grp] of clusterMap.entries()) {
-          if (grp.tenantId === tenant && grp.topic === topic && grp.unit === unit && k.endsWith(`__W${winBucket}`) && !k.includes('__已恢復') && !k.includes('__待確認')) {
-            matchedKey = k;
-            break;
-          }
-        }
-        if (!matchedKey) {
-          matchedKey = `${tenant}__${topic}__${unit}__CHAT__W${winBucket}`;
+        const refTime = c.created_at || new Date().toISOString();
+        const activeKey = buildSageClusterKey(tenant, topic, unit, refTime, false, false);
+        const matchedKey = clusterMap.has(activeKey)
+          ? activeKey
+          : buildSageClusterKey(tenant, topic, unit, refTime, false, false, 'CHAT');
+
+        if (!clusterMap.has(matchedKey)) {
           clusterMap.set(matchedKey, {
             id: matchedKey,
             tenantId: tenant,
@@ -5559,13 +5566,13 @@ ${stepsText}
             aiSummary: '',
             recommendedAction: '',
             modelUsed: 'rule-engine',
-            latestTime: c.created_at || new Date().toISOString()
+            latestTime: refTime
           });
         }
         const grp = clusterMap.get(matchedKey);
         grp.chats.push(c);
-        if (new Date(c.created_at || 0) > new Date(grp.latestTime || 0)) {
-          grp.latestTime = c.created_at;
+        if (new Date(refTime) > new Date(grp.latestTime || 0)) {
+          grp.latestTime = refTime;
         }
       });
 
@@ -5745,8 +5752,22 @@ ${stepsText}
             base.alertLevel = aiAlert;
           }
           base.isP1 = base.alertLevel === 'P1';
-          if (matchedTickets.length > 0) base.tickets = matchedTickets;
-          if (matchedChats.length > 0) base.chats = matchedChats;
+          if (matchedTickets.length > 0) {
+            const existingIds = new Set((base.tickets || []).map(x => x.service_id).filter(Boolean));
+            matchedTickets.forEach(mt => {
+              if (!mt.service_id || !existingIds.has(mt.service_id)) {
+                base.tickets.push(mt);
+              }
+            });
+          }
+          if (matchedChats.length > 0) {
+            const existingSids = new Set((base.chats || []).map(x => x.session_id).filter(Boolean));
+            matchedChats.forEach(mc => {
+              if (!mc.session_id || !existingSids.has(mc.session_id)) {
+                base.chats.push(mc);
+              }
+            });
+          }
         } else {
           const fallbackAlert = aiAlert || (ag.is_p1 ? 'P1' : 'P4');
           mergedMap.set(k, {
@@ -5847,15 +5868,21 @@ ${stepsText}
         const iRows = (!incRes.error && Array.isArray(incRes.data)) ? incRes.data : [];
         const nRows = (!ntfRes.error && Array.isArray(ntfRes.data)) ? ntfRes.data : [];
         if (readErrors.length > 0) {
-          const errBannerHtml = `<div id="sageReadErrorBanner" class="p-3 bg-rose-950/80 border border-rose-500/70 rounded-xl text-rose-200 text-xs">⚠️ 資料讀取不完整／失敗（部分結果）：<br>${readErrors.join('<br>')}</div>`;
+          const errBannerHtml = `<div id="sageReadErrorBanner" class="p-3 bg-rose-950/80 border border-rose-500/70 rounded-xl text-rose-200 text-xs">⚠️ 資料讀取不完整／失敗（已停止正常分析並保留錯誤狀態）：<br>${readErrors.join('<br>')}</div>`;
           const sageTop = document.getElementById('tabSage');
-          if (sageTop && !document.getElementById('sageReadErrorBanner')) {
+          if (sageTop) {
+            document.getElementById('sageReadErrorBanner')?.remove();
             sageTop.insertAdjacentHTML('afterbegin', errBannerHtml);
           }
           const detailPanel = document.getElementById('sageGroupDetailPanel');
           if (detailPanel) {
             detailPanel.innerHTML = errBannerHtml;
           }
+          const listEl = document.getElementById('sageGroupList');
+          if (listEl) {
+            listEl.innerHTML = `<div class="p-3 text-rose-300 text-xs">資料讀取不完整，已暫停事件群組分析。</div>`;
+          }
+          return;
         } else {
           document.getElementById('sageReadErrorBanner')?.remove();
         }
