@@ -3036,7 +3036,7 @@
 
       // 2. 僅在首則且尚無進行中主題／選單／追問／步驟時執行非資訊設備守衛
       if (isFirstMessage && !hasActiveTopic && !inActiveStepGuidance && !inPendingFollowup && isNonItEquipmentQuery(q)) {
-        const nonItReply = "此項目屬於非資訊相關設備問題，小威無法提供服務喔。";
+        const nonItReply = "此項目不在支援範圍內，小威僅提供電腦、螢幕、鍵盤、滑鼠、印表機、讀卡機、條碼機、標籤列印機、系統等資訊設備，作業系統及軟體之故障排除引導。";
         window.appendUserChat('user', q);
         window.logChatToSupabase('user', q);
         window.updateXiaoweiMood('idle', '「此項目屬於非資訊相關設備，小威無法提供服務喔。」');
@@ -5227,7 +5227,7 @@ ${stepsText}
           const combinedQuery = `${diag.search_query} ${diag.error_code !== '無明確代碼' ? diag.error_code : ''} ${diag.error_text}`;
           const isOutOfItScope = diag.in_it_scope === false || isNonItEquipmentQuery(combinedQuery);
           if (isOutOfItScope) {
-            const nonItReply = "此項目不在支援範圍內，小威僅提供電腦、螢幕、鍵盤、滑鼠、印表機、讀卡機、條碼機、標籤列印機、系統等資訊設備，作業系統及軟體之故障排除引導。";
+            const nonItReply = "此項目屬於非資訊相關設備問題，無法提供服務。。";
             window.updateXiaoweiMood('idle', '「此項目屬於非資訊相關設備，小威無法提供服務喔。」');
             window.appendUserChat('ai', nonItReply, false);
             window.logChatToSupabase('ai', `[非資訊設備拒答] ${nonItReply}`);
