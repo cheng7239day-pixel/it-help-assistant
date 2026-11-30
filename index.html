@@ -5227,8 +5227,8 @@ ${stepsText}
           const combinedQuery = `${diag.search_query} ${diag.error_code !== '無明確代碼' ? diag.error_code : ''} ${diag.error_text}`;
           const isOutOfItScope = diag.in_it_scope === false || isNonItEquipmentQuery(combinedQuery);
           if (isOutOfItScope) {
-            const nonItReply = "此項目屬於非資訊相關設備問題，無法提供服務。。";
-            window.updateXiaoweiMood('idle', '「此項目屬於非資訊相關設備，小威無法提供服務喔。」');
+            const nonItReply = "此項目屬於非資訊相關系統或設備問題，無法提供服務。。";
+            window.updateXiaoweiMood('idle', '「此項目屬於非資訊相關系統或設備，小威無法提供服務喔。」');
             window.appendUserChat('ai', nonItReply, false);
             window.logChatToSupabase('ai', `[非資訊設備拒答] ${nonItReply}`);
             window.speak(nonItReply);
