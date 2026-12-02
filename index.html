@@ -1511,7 +1511,16 @@
         : '';
 
       // 優先透過 Supabase Edge Function (xiaowei-rag-gateway) 執行已審核 kb_solutions/fts 檢索 + Context 組裝 + Groq 生成
-      const candidateSopIds = (candidates || []).map(m => String(m?.item?.sop_id || '').trim()).filter(Boolean);
+      if (!inquiryContext.traceId) {
+        inquiryContext.traceId = generateTraceId(currentSessionId);
+      }
+      const rejectedDisambig = Boolean(inquiryContext.disambiguationRejected);
+      const filteredCandidates = (candidates || []).filter(m => {
+        if (!rejectedDisambig) return true;
+        const t = String(m?.item?.title || '');
+        return !t.includes('其他情境');
+      });
+      const candidateSopIds = filteredCandidates.map(m => String(m?.item?.sop_id || '').trim()).filter(Boolean);
       try {
         const res = await fetchWithTimeout(EDGE_GATEWAY_URL, {
           method: "POST",
@@ -1522,13 +1531,15 @@
           },
           body: JSON.stringify({
             mode: reqMode,
+            trace_id: inquiryContext.traceId,
             session_id: currentSessionId,
             role: currentUser?.role || "user",
             query: queryText,
             isDef: isDef,
+            disambiguationRejected: rejectedDisambig,
             candidateIds: reqMode === 'deep_escalation' ? [] : candidateSopIds.slice(0, 10),
             failedSteps: (inquiryContext.suggestedSteps || []).slice(0, 20),
-            candidates: reqMode === 'deep_escalation' ? [] : (candidates || []).slice(0, 5).map(m => ({
+            candidates: reqMode === 'deep_escalation' ? [] : filteredCandidates.slice(0, 5).map(m => ({
               sop_id: m.item.sop_id,
               title: m.item.title,
               category: m.item.category || '',
@@ -1546,16 +1557,28 @@
         });
         if (res.ok) {
           const data = await res.json();
+          if (data?.trace_id) {
+            inquiryContext.traceId = String(data.trace_id);
+          }
           const stepsArr = Array.isArray(data?.steps) && data.steps.length > 0
             ? data.steps.map(s => String(s || '').trim()).filter(Boolean)
             : [];
           const rawAns = data?.answer ? String(data.answer).trim() : '';
-          const groundedIds = Array.isArray(data?.grounded_sop_ids)
-            ? data.grounded_sop_ids.map(String).filter(Boolean)
-            : (data?.matched_sop_id && data.matched_sop_id !== 'NO_MATCH' ? [String(data.matched_sop_id)] : []);
+
+          // 同時支援 data.grounded_sop_ids 與 data.citations（支援字串陣列或 { sop_id / id } 物件陣列）；省略時絕不退回採用 matched_sop_id
+          const citationIds = Array.isArray(data?.citations)
+            ? data.citations.map(c => typeof c === 'string' ? c.trim() : String(c?.sop_id || c?.id || '').trim()).filter(Boolean)
+            : [];
+          const directGrounded = Array.isArray(data?.grounded_sop_ids)
+            ? data.grounded_sop_ids.map(s => String(s || '').trim()).filter(Boolean)
+            : [];
+          const groundedIds = Array.from(new Set([...directGrounded, ...citationIds]))
+            .filter(id => id !== 'NO_MATCH' && (!rejectedDisambig || !String((knowledgeBase.find(k => k.sop_id === id)?.title || '')).includes('其他情境')));
+
           const isNoMatch = data?.match_status === 'NO_MATCH' || rawAns === 'NO_MATCH' || groundedIds.length === 0;
 
           if (isNoMatch) {
+            inquiryContext.actualQuotedSopIds = [];
             const llmSteps = Array.isArray(data?.llm_steps) && data.llm_steps.length > 0
               ? data.llm_steps.map(s => String(s || '').trim()).filter(Boolean)
               : (Array.isArray(data?.suggested_steps) && data.suggested_steps.length > 0
@@ -1563,6 +1586,7 @@
                 : (rawAns && rawAns !== 'NO_MATCH' ? parseGroqGeneratedSteps(rawAns) : []));
             const llmText = (data?.llm_guidance || data?.fallback_answer || (rawAns && rawAns !== 'NO_MATCH' ? rawAns : '') || (llmSteps.length > 0 ? llmSteps.map((s, i) => `${i + 1}. ${s}`).join('\n') : '')).trim();
             return {
+              trace_id: inquiryContext.traceId,
               text: llmText,
               steps: llmSteps,
               match_status: 'NO_MATCH',
@@ -1574,15 +1598,17 @@
           }
 
           if (rawAns || stepsArr.length > 0) {
-            const explicitMatchedSop = data?.matched_sop && data.matched_sop.sop_id
+            inquiryContext.actualQuotedSopIds = groundedIds;
+            const explicitMatchedSop = data?.matched_sop && data.matched_sop.sop_id && groundedIds.includes(String(data.matched_sop.sop_id))
               ? data.matched_sop
-              : (groundedIds.length > 0 ? ((candidates || []).find(m => String(m?.item?.sop_id || '') === groundedIds[0])?.item || null) : null);
+              : ((knowledgeBase || []).find(k => String(k?.sop_id || '') === groundedIds[0]) || (filteredCandidates.find(m => String(m?.item?.sop_id || '') === groundedIds[0])?.item || null));
             return {
+              trace_id: inquiryContext.traceId,
               text: ansOrJoin(rawAns, stepsArr),
               steps: stepsArr,
-              match_status: groundedIds.length > 0 ? 'MATCHED' : 'NO_MATCH',
+              match_status: 'MATCHED',
               grounded_sop_ids: groundedIds,
-              matched_sop_id: groundedIds[0] || 'NO_MATCH',
+              matched_sop_id: groundedIds[0],
               matched_sop: explicitMatchedSop,
               category: data?.category || '',
               escalation: data?.escalation || '',
@@ -2148,7 +2174,13 @@
 
     let selectedCmdbAsset = null;
 
+    function generateTraceId(sessionId = currentSessionId) {
+      const rand = Math.random().toString(36).slice(2, 7).toUpperCase();
+      return `TRC-${sessionId}-${Date.now().toString(36).toUpperCase()}-${rand}`;
+    }
+
     let inquiryContext = {
+      traceId: generateTraceId(),
       originalProblem: '',
       supplementaryInfo: [],
       categoryType: 'GENERAL',
@@ -2171,7 +2203,8 @@
       unresolvedReason: '',
       startTime: '',
       pendingFollowupSopId: null,
-      disambiguationShown: false
+      disambiguationShown: false,
+      disambiguationRejected: false
     };
 
     window.resetInquiryContext = function() {
@@ -2181,6 +2214,7 @@
       activeGuidance = { sop: null, steps: [], currentStepIndex: 0 };
       const now = new Date();
       inquiryContext = {
+        traceId: generateTraceId(currentSessionId),
         originalProblem: '',
         supplementaryInfo: [],
         categoryType: 'GENERAL',
@@ -2203,7 +2237,8 @@
         unresolvedReason: '',
         startTime: `${now.getFullYear()}/${String(now.getMonth()+1).padStart(2,'0')}/${String(now.getDate()).padStart(2,'0')} ${String(now.getHours()).padStart(2,'0')}:${String(now.getMinutes()).padStart(2,'0')}`,
         pendingFollowupSopId: null,
-        disambiguationShown: false
+        disambiguationShown: false,
+        disambiguationRejected: false
       };
       window.updateTurnUI();
     };
@@ -2221,7 +2256,7 @@
       if (!supabaseClient || !currentUser) return;
       const normCompany = normalizeCompanyName(currentUser.company) || 'DEFAULT_CLIENT';
       try {
-        await supabaseClient.from('chat_logs').insert([{
+        const { error: logErr } = await supabaseClient.from('chat_logs').insert([{
           session_id: currentSessionId,
           tenant_id: normCompany,
           user_id: (currentUser.id && currentUser.id !== 'admin-master') ? currentUser.id : null,
@@ -2234,6 +2269,13 @@
           message_content: String(content || ''),
           has_image: hasImg
         }]);
+        if (logErr) {
+          console.warn("對話留存寫入失敗 (chat_logs):", logErr.message);
+          const badge = document.getElementById('ragGuardBadge');
+          if (badge) {
+            badge.title = `對話留存異常：${logErr.message}`;
+          }
+        }
       } catch (err) {
         console.warn("寫入對話 LOG 異常:", err);
       }
@@ -2989,12 +3031,23 @@
       const q = String(queryText || '').toLowerCase().trim();
       if (!q) return false;
 
+      // 明確非資訊設備黑名單（即使混合「無法開機」「故障」等動詞仍應攔截）
+      const explicitNonItEquipment = [
+        '咖啡機', '飲水機', '微波爐', '冰箱', '電鍋', '烤箱', '冷氣', '空調', '電風扇', '除濕機',
+        '生理監視器', '血壓計', '血糖機', '呼吸器', '心電圖', '超音波', '洗腎機', '抽痰機', '點滴幫浦', '護理床', '電動床',
+        '電視機上盒', '洗衣機', '電熱水瓶', '碎紙機馬達'
+      ];
+      if (explicitNonItEquipment.some(k => q.includes(k))) {
+        return true;
+      }
+
+      // 必須包含明確 IT 設備／系統／軟體名詞（移除純動作詞「開機」「重灌」單獨放行，避免「咖啡機無法開機」繞過）
       const allowedItKeywords = [
         '電腦', '主機', '桌機', '筆電', 'nb', 'pc', '螢幕', '顯示器', '黑屏', '無畫面', '鍵盤', '滑鼠', '週邊', '周邊', 'usb',
         '印表機', '出紙', '卡紙', '碳粉', '墨水', '列印', '讀卡機', '卡機', '健保卡', '醫事卡', '晶片卡', '插卡',
         '條碼機', '條碼', '斑馬機', '標籤機', '標籤列印機', '標籤', '貼紙',
         '系統', '作業系統', 'windows', 'win10', 'win11', 'his', 'vpn', '網路', 'wifi', 'wi-fi', 'ip', 'dns', 'dhcp', '網點', '網路線',
-        '帳號', '密碼', '登入', '當機', '藍屏', 'bsod', '開機', '重灌', '軟體', '應用程式', '驅動', '憑證', 'hicos',
+        '帳號', '密碼', '登入', '當機', '藍屏', 'bsod', '軟體', '應用程式', '驅動', '憑證', 'hicos',
         'office', 'word', 'excel', 'powerpoint', 'outlook', '郵件', 'teams', '瀏覽器', 'chrome', 'edge',
         '掃描器', '投影機', '耳機', '麥克風', '喇叭', '攝影機', '7-zip', 'zip', '解壓縮',
         '平板', 'line', 'pdf', '共用資料夾', '視訊會議', '分機電話'
@@ -3129,7 +3182,10 @@
       }
 
       const combinedQuery = [inquiryContext.originalProblem, ...inquiryContext.supplementaryInfo].join(' ');
-      const matches = findBestSopMatches(combinedQuery, activeSops);
+      const rawMatches = findBestSopMatches(combinedQuery, activeSops);
+      const matches = inquiryContext.disambiguationRejected
+        ? rawMatches.filter(m => !String(m?.item?.title || '').includes('其他情境'))
+        : rawMatches;
       inquiryContext.retrievedCandidates = matches.slice(0, 3);
 
       setTimeout(() => {
@@ -3171,19 +3227,24 @@
     };
 
     window.handleRejectDisambiguation = function() {
+      inquiryContext.disambiguationRejected = true;
+      inquiryContext.actualQuotedSopIds = [];
       const text = "使用者表示皆非預設的候選問題";
       inquiryContext.supplementaryInfo.push(text);
       window.logChatToSupabase('user', text);
-      const reply = '請您再多補充一些細節（例如設備型號、錯誤訊息文字、或受影響範圍），小威為您重新比對並請 Groq AI 協助分析！';
+      const reply = '請您再多補充一些細節（例如設備型號、錯誤訊息文字、或受影響範圍）；若無明確對應 SOP 步驟，小威將直接為您轉報修單交由工程師處理！';
       window.appendUserChat('ai', reply);
       window.logChatToSupabase('ai', reply);
-      window.speak("請您再多補充一些細節，我為您重新分析。");
+      window.speak("請您再多補充一些細節，若無明確對應步驟將直接為您轉報修。");
     };
 
     window.proceedGuidanceSteps = function(sopId) {
       const sop = knowledgeBase.find(k => k.sop_id === sopId);
       if (!sop) return;
       inquiryContext.pendingFollowupSopId = null;
+      if (sop.sop_id && !['NO_MATCH', 'GROQ-SYMPTOM', 'GROQ-IMG', 'GROQ-DEEP', 'GENERAL-FALLBACK', 'RAG-CTX'].includes(String(sop.sop_id))) {
+        inquiryContext.actualQuotedSopIds = Array.from(new Set([...(inquiryContext.actualQuotedSopIds || []), String(sop.sop_id)]));
+      }
 
       if (sop.allow_self_resolve === false) {
         inquiryContext.matchedSop = sop;
@@ -3286,6 +3347,16 @@
           return;
         }
 
+        if (inquiryContext.disambiguationRejected) {
+          inquiryContext.actualQuotedSopIds = [];
+          inquiryContext.unresolvedReason = `知識庫查無明確對應步驟（NO_MATCH），依規則直接轉報修單`;
+          window.updateXiaoweiMood('ticket', '「查無明確對應 SOP 步驟，小威直接為您轉報修單！」');
+          const directTicketNotice = `查無已核准 SOP 命中（<b>match_status: NO_MATCH</b>），為避免勉強套用無關步驟，小威已直接為您整理【報修確認表單】，請檢閱送出！`;
+          window.appendUserChat('ai', directTicketNotice, false);
+          window.logChatToSupabase('ai', `[NO_MATCH->直接報修] ${directTicketNotice}`);
+          setTimeout(() => openTicketModalPreview(), 350);
+          return;
+        }
         window.updateXiaoweiMood('thinking', '「已核准知識庫查無直接命中條目，小威為您標示無命中並提供一般排查參考。」');
         const noMatchNotice = `查無已核准 SOP 命中（<b>match_status: NO_MATCH</b>），未冒充知識庫命中使用者問題。以下為一般初步檢查方向（僅供參考，非既有 SOP 條目）：`;
         const fallbackSteps = buildSymptomTroubleshootingSteps(combinedQuery);
@@ -3682,27 +3753,69 @@ ${stepsText}
       const eventTopicVal = classifySageTopic(`${inquiryContext.deviceOrSystem || ''} ${inquiryContext.originalProblem || ''}`);
       const deviceModelVal = inquiryContext.deviceOrSystem || (inquiryContext.matchedSop ? inquiryContext.matchedSop.title : '一般主機');
 
-      // 交給 SAGE 判斷：查詢 30 分鐘內同單位或同系統是否已有 3 張以上同類案件，才標示疑似重大事件並通知值班人員
+            const reporterName = document.getElementById('simple_name').value.trim();
+      const reporterEmail = document.getElementById('simple_email').value.trim().toLowerCase();
+      const problemFingerprint = String(inquiryContext.originalProblem || document.getElementById('simple_problem').value || '')
+        .trim()
+        .toLowerCase()
+        .replace(/\s+/g, ' ')
+        .slice(0, 80);
+
+      // 交給 SAGE 判斷：查詢 30 分鐘內同客戶案件，進行「同報修人＋同問題」短時間去重與「同場區且同主題」累計判斷
       let recentSimilarCount = 0;
+      let duplicateExistingTicket = null;
       try {
-        const cutoffIso = new Date(Date.now() - 30 * 60 * 1000).toISOString();
+        const cutoff30mIso = new Date(Date.now() - 30 * 60 * 1000).toISOString();
         const { data: recentRows } = await supabaseClient
           .from('tickets')
-          .select('service_id, company_plant, device_model, event_topic, problem_description, created_at, call_time')
+          .select('service_id, client_name, email, company_plant, device_model, event_topic, problem_description, created_at, call_time')
           .eq('tenant_id', normTicketCompany)
-          .gte('created_at', cutoffIso)
+          .gte('created_at', cutoff30mIso)
+          .order('created_at', { ascending: false })
           .limit(100);
         if (Array.isArray(recentRows)) {
           const unitKey = `${normTicketCompany} (${jurisdictionVal})`;
-          recentSimilarCount = recentRows.filter(r => {
+          const dedupCutoffMs = Date.now() - 60 * 1000;
+          duplicateExistingTicket = recentRows.find(r => {
+            const rMs = new Date(r.created_at || r.call_time || 0).getTime();
+            if (!rMs || rMs < dedupCutoffMs) return false;
+            const samePerson = (reporterEmail && String(r.email || '').trim().toLowerCase() === reporterEmail)
+              || (reporterName && String(r.client_name || '').trim() === reporterName);
+            const rDescNorm = String(r.problem_description || '').toLowerCase();
+            const sameIssue = problemFingerprint && (rDescNorm.includes(problemFingerprint) || (r.event_topic || '') === eventTopicVal);
+            return samePerson && sameIssue;
+          }) || null;
+
+          // 同一報修人對同一問題在 30 分鐘內只計 1 筆有效代表單，且必須「同場區 AND 同主題」才列入 SAGE 群聚計數
+          const distinctReporterKeys = new Set();
+          recentRows.forEach(r => {
             const sameUnit = String(r.company_plant || '').includes(jurisdictionVal) || String(r.company_plant || '') === unitKey;
             const rTopic = r.event_topic || classifySageTopic(`${r.device_model || ''} ${r.problem_description || ''}`);
-            const sameSysOrTopic = (r.device_model && r.device_model === deviceModelVal) || rTopic === eventTopicVal;
-            return sameUnit || sameSysOrTopic;
-          }).length;
+            const sameTopic = rTopic === eventTopicVal;
+            if (sameUnit && sameTopic) {
+              const whoKey = String(r.email || r.client_name || r.service_id || '').trim().toLowerCase();
+              distinctReporterKeys.add(whoKey);
+            }
+          });
+          const currentReporterKey = (reporterEmail || reporterName || sId).toLowerCase();
+          distinctReporterKeys.add(currentReporterKey);
+          recentSimilarCount = distinctReporterKeys.size;
         }
       } catch (_recentErr) {
-        recentSimilarCount = 0;
+        recentSimilarCount = 1;
+      }
+
+      if (duplicateExistingTicket) {
+        isSubmittingTicket = false;
+        if (confirmBtn) {
+          confirmBtn.innerText = "✅ 確認送出並建立案件";
+          confirmBtn.disabled = false;
+        }
+        window.closeTicketModal();
+        const dedupMsg = `ℹ️ <b>偵測到 60 秒內重複送出相同報修，已自動合併為既有案件：</b><br>既有服務編號：<span class="font-mono text-indigo-900 font-bold">${escapeHtml(duplicateExistingTicket.service_id)}</span><br>不會重複建單或誤觸發 SAGE 重大事件警報。`;
+        window.appendUserChat('ai', dedupMsg);
+        window.logChatToSupabase('ai', `[短時間重送去重] 沿用既有單號：${duplicateExistingTicket.service_id}`);
+        return;
       }
 
       const isSuspectedMajorBySage = recentSimilarCount >= 3;
@@ -3710,13 +3823,14 @@ ${stepsText}
       const finalUrgencyText = urgencyLabelMap[urgEval.level] || 'P2 一般';
       const userReportedMulti = String(inquiryContext.impactScope || '').includes('使用者回報多人受影響（待確認）');
 
-      const traceId = `TRC-${currentSessionId}-${sId}`;
+      // 沿用問答源頭產生的 trace_id，不再等到建單才另外產生
+      const traceId = inquiryContext.traceId || generateTraceId(currentSessionId);
       const groundedIds = Array.isArray(inquiryContext.actualQuotedSopIds) && inquiryContext.actualQuotedSopIds.length > 0
-        ? inquiryContext.actualQuotedSopIds.map(String).filter(Boolean)
+        ? Array.from(new Set(inquiryContext.actualQuotedSopIds.map(String).filter(Boolean)))
         : [];
       const problemDescWithSageSignal = userReportedMulti
-        ? `${document.getElementById('simple_problem').value}\n【SAGE 參考訊號】：使用者回報多人受影響（待確認，30分鐘內同類案件數：${recentSimilarCount}）`
-        : `${document.getElementById('simple_problem').value}\n【SAGE 30分鐘內同類案件數】：${recentSimilarCount} 筆`;
+        ? `${document.getElementById('simple_problem').value}\n【SAGE 參考訊號】：使用者回報多人受影響（待確認，30分鐘內同場區同類累計：${recentSimilarCount} 筆）`
+        : `${document.getElementById('simple_problem').value}\n【SAGE 30分鐘內同場區同類累計】：${recentSimilarCount} 筆`;
 
       const ticketPayload = {
         service_id: sId,
@@ -3725,7 +3839,7 @@ ${stepsText}
         grounded_sop_ids: groundedIds,
         tenant_id: normTicketCompany,
         user_id: (currentUser.id && currentUser.id !== 'admin-master') ? currentUser.id : null,
-        client_name: document.getElementById('simple_name').value,
+        client_name: reporterName,
         phone: phoneVal,
         company_plant: `${normTicketCompany} (${jurisdictionVal})`,
         event_topic: eventTopicVal,
@@ -3759,28 +3873,35 @@ ${stepsText}
 
         if (error) throw error;
 
+        // 工單已寫入成功，立即關閉表單並更新畫面；後續通知錯誤獨立捕捉，絕不誤報為「工單寫入失敗」
+        window.closeTicketModal();
+        let notifyWarnLine = '';
         if (isSuspectedMajorBySage && typeof window.notifyIncidentTransitionByMail === 'function') {
-          await window.notifyIncidentTransitionByMail({
-            id: `${normTicketCompany}__${eventTopicVal}__30M`,
-            tenantId: normTicketCompany,
-            topic: `疑似重大事件（30分鐘內同類案件達 ${recentSimilarCount} 筆）：${eventTopicVal}`,
-            unit: `${normTicketCompany} (${jurisdictionVal})`,
-            alertLevel: 'P1',
-            ruleCode: 'C9',
-            state: 'SUSPECT',
-            tickets: [ticketPayload],
-            chats: [],
-            rootCauseHypothesis: `30 分鐘內同單位或同系統已有 ${recentSimilarCount} 張以上同類案件，由 SAGE 判定為疑似重大事件`
-          }, `SAGE 疑似重大事件（30分內同類 ${recentSimilarCount} 筆）`);
+          try {
+            await window.notifyIncidentTransitionByMail({
+              id: `${normTicketCompany}__${eventTopicVal}__30M`,
+              tenantId: normTicketCompany,
+              topic: `疑似重大事件（30分鐘內同場區同類案件達 ${recentSimilarCount} 筆）：${eventTopicVal}`,
+              unit: `${normTicketCompany} (${jurisdictionVal})`,
+              alertLevel: 'P1',
+              ruleCode: 'C9',
+              state: 'SUSPECT',
+              tickets: [ticketPayload],
+              chats: [],
+              rootCauseHypothesis: `30 分鐘內同單位且同主題已有 ${recentSimilarCount} 張獨立案件，由 SAGE 判定為疑似重大事件`
+            }, `SAGE 疑似重大事件（30分內同場區同類 ${recentSimilarCount} 筆）`);
+          } catch (mailErr) {
+            console.warn("工單已建立，但值班通知發送異常:", mailErr);
+            notifyWarnLine = `<br><span class="text-amber-700">⚠️ 案件已成功存檔，但自動值班通知信觸發異常（${escapeHtml(mailErr?.message || '通知未送出')}），請勿重複建單。</span>`;
+          }
         }
 
-        window.closeTicketModal();
         const sageMajorLine = isSuspectedMajorBySage
-          ? `<br><span class="text-rose-700 font-bold">🚨 SAGE 疑似重大事件：30 分鐘內同單位／同系統已有 ${recentSimilarCount} 筆同類案件，已通知值班人員！</span>`
-          : (userReportedMulti ? `<br><span class="text-amber-800">ℹ️ 已記錄「使用者回報多人受影響（待確認）」作為 SAGE 參考訊號（目前 30 分鐘內同類案件：${recentSimilarCount} 筆）。</span>` : '');
-        const successMsg = `🎉 <b>報修案件已成功建立！</b><br>服務編號：<span class="font-mono text-indigo-900 font-bold">${ticketPayload.service_id}</span> (${ticketPayload.urgency})<br>報修時間：<span class="font-mono font-medium">${ticketPayload.call_time}</span><br>所在位置：${ticketPayload.location}<br>派工組別：${assignedDept}${sageMajorLine}<br>案件資料已同步至報修清單，工程師將主動與您聯繫！`;
+          ? `<br><span class="text-rose-700 font-bold">🚨 SAGE 疑似重大事件：30 分鐘內同單位且同主題累計達 ${recentSimilarCount} 筆，已觸發值班通報！</span>`
+          : (userReportedMulti ? `<br><span class="text-amber-800">ℹ️ 已記錄「使用者回報多人受影響（待確認）」作為 SAGE 參考訊號（目前 30 分鐘內同場區同類累計：${recentSimilarCount} 筆）。</span>` : '');
+        const successMsg = `🎉 <b>報修案件已成功建立！</b><br>服務編號：<span class="font-mono text-indigo-900 font-bold">${ticketPayload.service_id}</span> (${ticketPayload.urgency})<br>追蹤編號：<span class="font-mono text-slate-600 text-[11px]">${traceId}</span><br>報修時間：<span class="font-mono font-medium">${ticketPayload.call_time}</span><br>所在位置：${ticketPayload.location}<br>派工組別：${assignedDept}${sageMajorLine}${notifyWarnLine}<br>案件資料已同步至報修清單，工程師將主動與您聯繫！`;
         window.appendUserChat('ai', successMsg);
-        window.logChatToSupabase('ai', `報修案件建立完成：${ticketPayload.service_id} (等級: ${ticketPayload.urgency}, 位置: ${ticketPayload.location})`);
+        window.logChatToSupabase('ai', `報修案件建立完成：${ticketPayload.service_id} (trace_id: ${traceId}, 等級: ${ticketPayload.urgency}, 位置: ${ticketPayload.location})`);
         window.speak("報修案件已成功建立，工程師已接收通知，將儘速聯絡您！");
         
         if (typeof window.fetchTicketsFromSupabase === 'function') {
@@ -5227,8 +5348,8 @@ ${stepsText}
           const combinedQuery = `${diag.search_query} ${diag.error_code !== '無明確代碼' ? diag.error_code : ''} ${diag.error_text}`;
           const isOutOfItScope = diag.in_it_scope === false || isNonItEquipmentQuery(combinedQuery);
           if (isOutOfItScope) {
-            const nonItReply = "此項目屬於非資訊相關系統或設備問題，無法提供服務。。";
-            window.updateXiaoweiMood('idle', '「此項目屬於非資訊相關系統或設備，小威無法提供服務喔。」');
+            const nonItReply = "此項目不在支援範圍內，小威僅提供電腦、螢幕、鍵盤、滑鼠、印表機、讀卡機、條碼機、標籤列印機、系統等資訊設備，作業系統及軟體之故障排除引導。";
+            window.updateXiaoweiMood('idle', '「此項目屬於非資訊相關設備，小威無法提供服務喔。」');
             window.appendUserChat('ai', nonItReply, false);
             window.logChatToSupabase('ai', `[非資訊設備拒答] ${nonItReply}`);
             window.speak(nonItReply);
