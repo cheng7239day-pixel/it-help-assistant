@@ -5299,13 +5299,9 @@ ${stepsText}
       return {
         recognition_ok: false,
         diagnosis: null,
-        stepsText: [
-          "1. 觀察現場設備電源燈號、螢幕顯示訊息或連線狀態是否正常。",
-          "2. 檢查相關電源線、網路線或周邊連接是否穩固，必要時重新啟動設備測試。",
-          "3. 若仍無法排除，請點擊下方「直接報修」，系統會將照片與排查紀錄一併帶入。"
-        ].join('\n'),
+        stepsText: null,
         matchedSop: null,
-        source: '圖片辨識未成功，以下是一般建議'
+        source: 'UNRECOGNIZED_IMAGE'
       };
     }
 
@@ -5321,15 +5317,30 @@ ${stepsText}
 
         window.appendUserChat('user', '__IMG_B64__:' + compressedBase64);
         window.logChatToSupabase('user', '[上傳了現場照片]', true);
-        turnCount++;
-        window.updateTurnUI();
 
-        window.updateXiaoweiMood('thinking', '「收到照片！小威正直接透過 Groq 分析問題並整理排查步驟...」');
+        window.updateXiaoweiMood('thinking', '「收到照片！小威正辨識是否為支援的資訊設備畫面...」');
 
         const result = await analyzeImageDirectlyWithGroq(compressedBase64, inquiryContext.originalProblem);
 
-        if (result && result.diagnosis && result.diagnosis.search_query) {
+        if (result && result.diagnosis) {
           const diag = result.diagnosis;
+          const combinedQuery = `${diag.search_query || ''} ${diag.device_type || ''} ${diag.error_code !== '無明確代碼' ? diag.error_code : ''} ${diag.error_text || ''}`.trim();
+          const isOutOfItScope = diag.in_it_scope === false || !combinedQuery || isNonItEquipmentQuery(combinedQuery);
+
+          // 1. 明確判定為非資訊設備（例如建築物、機車、家電、醫療生理儀器等）：直接禮貌婉拒，絕不套用排查步驟或產生 GENERAL-FALLBACK SOP
+          if (isOutOfItScope) {
+            uploadedImageBase64 = null;
+            const nonItReply = "此項目不在支援範圍內，小威僅提供電腦、螢幕、鍵盤、滑鼠、印表機、讀卡機、條碼機、標籤列印機、系統等資訊設備，作業系統及軟體之故障排除引導。";
+            window.updateXiaoweiMood('idle', '「此項目屬於非資訊相關設備，小威無法提供服務喔。」');
+            window.appendUserChat('ai', nonItReply, false);
+            window.logChatToSupabase('ai', `[非資訊設備圖片拒答] ${nonItReply}`);
+            window.speak(nonItReply);
+            event.target.value = '';
+            return;
+          }
+
+          turnCount++;
+          window.updateTurnUI();
           if (diag.device_type) inquiryContext.deviceOrSystem = diag.device_type;
           if (diag.error_code && diag.error_code !== '無明確代碼') inquiryContext.errorCode = diag.error_code;
           const summaryStr = `${diag.device_type}｜錯誤碼/燈號：${diag.error_code}｜${diag.error_text}`;
@@ -5345,56 +5356,21 @@ ${stepsText}
           `;
           window.appendUserChat('ai', visionCardHtml, false);
 
-          const combinedQuery = `${diag.search_query} ${diag.error_code !== '無明確代碼' ? diag.error_code : ''} ${diag.error_text}`;
-          const isOutOfItScope = diag.in_it_scope === false || isNonItEquipmentQuery(combinedQuery);
-          if (isOutOfItScope) {
-            const nonItReply = "此項目不在支援範圍內，小威僅提供電腦、螢幕、鍵盤、滑鼠、印表機、讀卡機、條碼機、標籤列印機、系統等資訊設備，作業系統及軟體之故障排除引導。";
-            window.updateXiaoweiMood('idle', '「此項目屬於非資訊相關設備，小威無法提供服務喔。」');
-            window.appendUserChat('ai', nonItReply, false);
-            window.logChatToSupabase('ai', `[非資訊設備拒答] ${nonItReply}`);
-            window.speak(nonItReply);
-            event.target.value = '';
-            return;
-          }
           const matches = findBestSopMatches(combinedQuery, knowledgeBase);
           inquiryContext.retrievedCandidates = matches.slice(0, 3);
           const best = matches.length > 0 ? matches[0].item : null;
           startStepByStepGuidance(best, combinedQuery);
+          event.target.value = '';
           return;
         }
 
-        // 免輸入文字：直接將 Groq 分析出的排查步驟交由小威逐條引導
-        const steps = (result && result.stepsText)
-          ? parseGroqGeneratedSteps(result.stepsText)
-          : [
-              "先確認畫面上的錯誤訊息或停止代碼，並檢查相關設備電源與網路／連線是否正常。",
-              "嘗試重新啟動相關應用程式或設備，觀察是否恢復正常或出現相同提示。",
-              "若測試後仍無法排除，請直接點擊下方「直接報修」，系統會將照片與排查紀錄一併帶入。"
-            ];
-
-        const unrecLabel = '圖片辨識未成功，以下是一般建議';
-        inquiryContext.visionDiagnosisText = `已附現場照片（${unrecLabel}）`;
-
-        const photoSop = {
-          sop_id: 'GENERAL-FALLBACK',
-          title: unrecLabel,
-          status: '一般建議',
-          urgency: inquiryContext.isMajorIncident ? 'P1' : 'P2',
-          escalate_dept: '維護工程組',
-          allow_self_resolve: true
-        };
-
-        inquiryContext.matchedSop = photoSop;
-        activeGuidance = {
-          sop: photoSop,
-          steps: steps,
-          currentStepIndex: 0
-        };
-
-        window.updateXiaoweiMood('step', '「圖片辨識未成功，以下是一般建議，請先依一般檢查方向測試。」');
-        const intro = `<b>⚠️ 圖片辨識未成功，以下是一般建議</b>（非依照片判讀之特定診斷，照片仍會一併帶入報修單）：`;
-        window.appendUserChat('ai', intro);
-        setTimeout(() => presentCurrentStep(), 200);
+        // 2. 照片無法辨識出任何資訊設備或錯誤畫面時，不套用 GENERAL-FALLBACK 排查步驟，請使用者補拍清晰設備畫面或改用文字說明
+        uploadedImageBase64 = null;
+        window.updateXiaoweiMood('idle', '「照片未能辨識出資訊設備畫面，請補拍設備螢幕或用文字說明喔！」');
+        const unrecMsg = `⚠️ <b>未能從照片辨識出資訊設備或錯誤畫面</b>（若為非資訊設備或環境照片，小威不提供排除引導）。<br>請改上傳<b>電腦螢幕／印表機／讀卡機等資訊設備的清晰特寫</b>，或直接輸入文字描述您遇到的資訊設備問題。`;
+        window.appendUserChat('ai', unrecMsg, false);
+        window.logChatToSupabase('ai', '[照片無法辨識為資訊設備，未進入排查步驟]');
+        window.speak("未能從照片辨識出資訊設備畫面，請改上傳資訊設備特寫或直接用文字說明問題。");
 
         event.target.value = '';
       };
