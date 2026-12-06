@@ -754,11 +754,37 @@
               </div>
             </div>
 
-            <!-- 區塊 B：參數與規範設定表 -->
+            <!-- 區塊 B：客戶專屬事件辨識與通報標準設定表 -->
             <div id="sageRulesPane" class="hidden space-y-3 text-xs">
+              <!-- 客戶別設定控制列 -->
+              <div class="bg-indigo-950/60 border border-indigo-500/50 rounded-xl p-3 flex flex-wrap items-center justify-between gap-2">
+                <div class="flex flex-wrap items-center gap-2">
+                  <span class="font-bold text-indigo-200">🏢 設定適用客戶：</span>
+                  <select id="sagePolicyTenantSelect" onchange="handleSagePolicyTenantChange(this.value)"
+                          class="bg-slate-900 border border-indigo-400/60 rounded-lg px-2.5 py-1 text-xs text-sky-200 font-bold focus:outline-none">
+                    <option value="DEFAULT_CLIENT">預設通用規範（未指定客戶）</option>
+                  </select>
+                  <span id="sagePolicyStatusTag" class="px-2 py-0.5 rounded bg-slate-800 text-slate-300 text-[10px]">載入設定中...</span>
+                </div>
+                <div class="flex flex-wrap items-center gap-1.5">
+                  <select id="sagePolicyPresetSelect" class="bg-slate-900 border border-slate-600 rounded px-2 py-1 text-[11px] text-slate-200">
+                    <option value="">-- 套用行業預設範本 --</option>
+                    <option value="HOSPITAL">醫療體系（短窗30分 / 3筆即預警 / P2以上發佈）</option>
+                    <option value="ENTERPRISE">一般企業（短窗60分 / 5筆預警 / P2以上發佈）</option>
+                    <option value="MANUFACTURING">製造廠區（短窗20分 / 2筆產線預警 / P1~P3發佈）</option>
+                  </select>
+                  <button type="button" onclick="applySagePolicyPreset()" class="px-2.5 py-1 bg-slate-700 hover:bg-slate-600 text-amber-200 rounded text-[11px] font-bold">
+                    套用範本
+                  </button>
+                  <button type="button" id="btnSaveClientSagePolicy" onclick="saveClientSagePolicyToSupabase()" class="px-3 py-1 bg-emerald-600 hover:bg-emerald-500 text-white rounded text-[11px] font-bold shadow">
+                    💾 儲存此客戶辨識與通報設定
+                  </button>
+                </div>
+              </div>
+
               <div class="grid grid-cols-1 lg:grid-cols-2 gap-3">
-                <div class="bg-slate-900/90 border border-slate-700 rounded-xl p-3 space-y-2">
-                  <div class="font-bold text-indigo-300">⏱️ 時效與量級參數設定（T1～T3 / R0～R3）</div>
+                <div class="bg-slate-900/90 border border-slate-700 rounded-xl p-3 space-y-2.5">
+                  <div class="font-bold text-indigo-300">⏱️ 1. 客戶專屬時效與量級門檻（T1～T3 / R0～R3）</div>
                   <div class="grid grid-cols-3 gap-2">
                     <div>
                       <label class="block text-[10px] text-slate-400">T1 長窗(分)</label>
@@ -769,7 +795,7 @@
                       <input id="cfg_t2" type="number" value="1440" onchange="saveSageRuleConfig()" class="w-full bg-slate-800 border border-slate-600 rounded px-2 py-1 text-xs font-mono text-white">
                     </div>
                     <div>
-                      <label class="block text-[10px] text-slate-400">T3 短窗(分)</label>
+                      <label class="block text-[10px] text-slate-400">T3 判定短窗(分)</label>
                       <input id="cfg_t3" type="number" value="60" onchange="saveSageRuleConfig()" class="w-full bg-slate-800 border border-slate-600 rounded px-2 py-1 text-xs font-mono text-white">
                     </div>
                   </div>
@@ -779,33 +805,56 @@
                       <input id="cfg_r0" type="number" value="1" onchange="saveSageRuleConfig()" class="w-full bg-slate-800 border border-slate-600 rounded px-2 py-1 text-xs font-mono text-white">
                     </div>
                     <div>
-                      <label class="block text-[10px] text-slate-400">R1 門檻(筆)</label>
+                      <label class="block text-[10px] text-slate-400">R1 疑似門檻(筆)</label>
                       <input id="cfg_r1" type="number" value="3" onchange="saveSageRuleConfig()" class="w-full bg-slate-800 border border-slate-600 rounded px-2 py-1 text-xs font-mono text-white">
                     </div>
                     <div>
-                      <label class="block text-[10px] text-slate-400">R2 門檻(筆)</label>
+                      <label class="block text-[10px] text-slate-400">R2 升級門檻(筆)</label>
                       <input id="cfg_r2" type="number" value="10" onchange="saveSageRuleConfig()" class="w-full bg-slate-800 border border-slate-600 rounded px-2 py-1 text-xs font-mono text-white">
                     </div>
                     <div>
-                      <label class="block text-[10px] text-slate-400">R3 門檻(筆)</label>
+                      <label class="block text-[10px] text-slate-400">R3 重大門檻(筆)</label>
                       <input id="cfg_r3" type="number" value="50" onchange="saveSageRuleConfig()" class="w-full bg-slate-800 border border-slate-600 rounded px-2 py-1 text-xs font-mono text-white">
                     </div>
                   </div>
                 </div>
 
-                <div class="bg-slate-900/90 border border-slate-700 rounded-xl p-3 space-y-1.5">
-                  <div class="font-bold text-amber-300">🛡️ 預警類型與欄位分離規範</div>
-                  <div class="text-[11px] text-slate-300 leading-relaxed space-y-1">
-                    <div>• <b>欄位分離：</b>案件原始緊急度（<code class="text-sky-300">urgency</code>）與系統預警等級（<code class="text-rose-300">alert_level</code> P1～P5）分開紀錄，互不覆蓋。</div>
-                    <div>• <b>a. 大量重複案件：</b>依同客戶、同系統／單位及量級門檻（R1/R2/R3）判定預警等級。</div>
-                    <div>• <b>b. 資安／異常狀態通報：</b>區分「一般」與「嚴重」狀態，嚴重資安或無法正常報修提升至高優先預警。</div>
+                <div class="bg-slate-900/90 border border-slate-700 rounded-xl p-3 space-y-2">
+                  <div class="font-bold text-amber-300">📢 2. 客戶事件聚合範圍與自動發佈標準</div>
+                  <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px]">
+                    <div>
+                      <label class="block text-[10px] text-slate-400 mb-1">聚合單位比對範圍</label>
+                      <select id="cfg_same_unit_required" onchange="saveSageRuleConfig()" class="w-full bg-slate-800 border border-slate-600 rounded px-2 py-1 text-xs text-white">
+                        <option value="true" selected>同院區／同廠區 且 同主題（嚴謹隔離）</option>
+                        <option value="false">跨院區／全公司同主題合併計次</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label class="block text-[10px] text-slate-400 mb-1">自動發佈通知最低預警等級</label>
+                      <select id="cfg_min_publish_alert" onchange="saveSageRuleConfig()" class="w-full bg-slate-800 border border-slate-600 rounded px-2 py-1 text-xs text-rose-200 font-bold">
+                        <option value="P1">僅 P1 才自動發佈通知</option>
+                        <option value="P2" selected>P1 ～ P2 自動發佈通知</option>
+                        <option value="P3">P1 ～ P3 自動發佈通知</option>
+                        <option value="P4">P1 ～ P4 自動發佈通知</option>
+                      </select>
+                    </div>
+                  </div>
+                  <div class="flex flex-wrap items-center gap-4 pt-1 text-[11px]">
+                    <label class="flex items-center gap-1.5 text-emerald-300 cursor-pointer">
+                      <input id="cfg_auto_publish_suspect" type="checkbox" checked onchange="saveSageRuleConfig()">
+                      <span>建單達此客戶 R1 疑似門檻時自動觸發事件發佈</span>
+                    </label>
+                    <label class="flex items-center gap-1.5 text-sky-300 cursor-pointer">
+                      <input id="cfg_auto_publish_confirmed" type="checkbox" checked onchange="saveSageRuleConfig()">
+                      <span>人工「確認共同事件」時依分流規則發佈通知</span>
+                    </label>
                   </div>
                 </div>
               </div>
 
               <!-- 規範設定表（C1～C17） -->
               <div class="bg-slate-900/90 border border-slate-700 rounded-xl p-3 overflow-x-auto">
-                <div class="font-bold text-sky-300 mb-2">📊 預警規範設定表（C1～C17・可調整各規則預警等級 Alert P1～P5）</div>
+                <div class="font-bold text-sky-300 mb-2">📊 3. 客戶預警規範設定表（C1～C17・依此客戶調整各規則預警等級 Alert P1～P5）</div>
                 <table class="w-full text-left border-collapse text-[11px]">
                   <thead class="bg-slate-800 text-slate-300 border-b border-slate-700">
                     <tr>
@@ -864,21 +913,81 @@
                 狀態：待命（當案件轉為事件時，將自動彙整事件資訊與關聯人員信箱發送或開啟通知信）。
               </div>
               <div class="pt-2 border-t border-slate-800 overflow-x-auto">
-                <div class="text-[11px] font-bold text-amber-300 mb-1.5">📣 通知分流政策表（Notification Policy・支援 ITIL 事件生命週期 New → Investigating → Identified → Mitigation → Monitoring → Resolved → Closed）</div>
+                <div class="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+                  <div class="text-[11px] font-bold text-amber-300">📣 客戶專屬通知分流與發佈政策表（依當前選定客戶自動套用）</div>
+                  <button type="button" onclick="saveClientSagePolicyToSupabase()" class="px-2.5 py-0.5 bg-indigo-600 hover:bg-indigo-500 text-white rounded text-[10px] font-bold">
+                    💾 儲存通知與分流設定
+                  </button>
+                </div>
                 <table class="w-full text-left border-collapse text-[11px]">
                   <thead class="bg-slate-800 text-slate-300">
                     <tr>
                       <th class="p-1.5">Alert 等級</th>
+                      <th class="p-1.5">啟用自動發佈</th>
                       <th class="p-1.5">通知管道分流</th>
                       <th class="p-1.5">適用情境</th>
                     </tr>
                   </thead>
-                  <tbody class="divide-y divide-slate-800 text-slate-200">
-                    <tr><td class="p-1.5 font-mono font-bold text-rose-300">P1</td><td class="p-1.5">Email + Teams + 簡訊</td><td class="p-1.5">重大事件／嚴重資安／多院區或核心系統中斷</td></tr>
-                    <tr><td class="p-1.5 font-mono font-bold text-amber-300">P2</td><td class="p-1.5">Email</td><td class="p-1.5">高優先事件通報或跨單位異常</td></tr>
-                    <tr><td class="p-1.5 font-mono font-bold text-sky-300">P3</td><td class="p-1.5">Email Daily Report</td><td class="p-1.5">一般重複案件與每日事件彙整</td></tr>
-                    <tr><td class="p-1.5 font-mono font-bold text-indigo-300">P4</td><td class="p-1.5">儀表板</td><td class="p-1.5">持續觀察或低量級事件追蹤</td></tr>
-                    <tr><td class="p-1.5 font-mono font-bold text-slate-400">P5</td><td class="p-1.5">不通知</td><td class="p-1.5">單一低風險個案或觀察紀錄</td></tr>
+                  <tbody id="sageAlertDispatchBody" class="divide-y divide-slate-800 text-slate-200">
+                    <tr>
+                      <td class="p-1.5 font-mono font-bold text-rose-300">P1</td>
+                      <td class="p-1.5"><input id="disp_auto_P1" type="checkbox" checked onchange="saveSageRuleConfig()"></td>
+                      <td class="p-1.5">
+                        <select id="disp_chan_P1" onchange="saveSageRuleConfig()" class="bg-slate-800 border border-slate-600 rounded px-1.5 py-0.5 text-[11px] text-white">
+                          <option value="Email + Teams + 簡訊" selected>Email + Teams + 簡訊</option>
+                          <option value="Email + Teams">Email + Teams</option>
+                          <option value="Email 即時通知">Email 即時通知</option>
+                        </select>
+                      </td>
+                      <td class="p-1.5">重大事件／嚴重資安／多院區或核心系統中斷</td>
+                    </tr>
+                    <tr>
+                      <td class="p-1.5 font-mono font-bold text-amber-300">P2</td>
+                      <td class="p-1.5"><input id="disp_auto_P2" type="checkbox" checked onchange="saveSageRuleConfig()"></td>
+                      <td class="p-1.5">
+                        <select id="disp_chan_P2" onchange="saveSageRuleConfig()" class="bg-slate-800 border border-slate-600 rounded px-1.5 py-0.5 text-[11px] text-white">
+                          <option value="Email 即時通知" selected>Email 即時通知</option>
+                          <option value="Email + Teams">Email + Teams</option>
+                          <option value="Email Daily Report">Email Daily Report</option>
+                        </select>
+                      </td>
+                      <td class="p-1.5">高優先事件通報或跨單位異常</td>
+                    </tr>
+                    <tr>
+                      <td class="p-1.5 font-mono font-bold text-sky-300">P3</td>
+                      <td class="p-1.5"><input id="disp_auto_P3" type="checkbox" onchange="saveSageRuleConfig()"></td>
+                      <td class="p-1.5">
+                        <select id="disp_chan_P3" onchange="saveSageRuleConfig()" class="bg-slate-800 border border-slate-600 rounded px-1.5 py-0.5 text-[11px] text-white">
+                          <option value="Email Daily Report" selected>Email Daily Report</option>
+                          <option value="Email 即時通知">Email 即時通知</option>
+                          <option value="儀表板提示">儀表板提示</option>
+                        </select>
+                      </td>
+                      <td class="p-1.5">一般重複案件與每日事件彙整</td>
+                    </tr>
+                    <tr>
+                      <td class="p-1.5 font-mono font-bold text-indigo-300">P4</td>
+                      <td class="p-1.5"><input id="disp_auto_P4" type="checkbox" onchange="saveSageRuleConfig()"></td>
+                      <td class="p-1.5">
+                        <select id="disp_chan_P4" onchange="saveSageRuleConfig()" class="bg-slate-800 border border-slate-600 rounded px-1.5 py-0.5 text-[11px] text-white">
+                          <option value="儀表板提示" selected>儀表板提示</option>
+                          <option value="Email Daily Report">Email Daily Report</option>
+                          <option value="不通知">不通知</option>
+                        </select>
+                      </td>
+                      <td class="p-1.5">持續觀察或低量級事件追蹤</td>
+                    </tr>
+                    <tr>
+                      <td class="p-1.5 font-mono font-bold text-slate-400">P5</td>
+                      <td class="p-1.5"><input id="disp_auto_P5" type="checkbox" onchange="saveSageRuleConfig()"></td>
+                      <td class="p-1.5">
+                        <select id="disp_chan_P5" onchange="saveSageRuleConfig()" class="bg-slate-800 border border-slate-600 rounded px-1.5 py-0.5 text-[11px] text-white">
+                          <option value="不通知" selected>不通知</option>
+                          <option value="儀表板提示">儀表板提示</option>
+                        </select>
+                      </td>
+                      <td class="p-1.5">單一低風險個案或觀察紀錄</td>
+                    </tr>
                   </tbody>
                 </table>
               </div>
@@ -3761,16 +3870,34 @@ ${stepsText}
         .replace(/\s+/g, ' ')
         .slice(0, 80);
 
-      // 交給 SAGE 判斷：查詢 30 分鐘內同客戶案件，進行「同報修人＋同問題」短時間去重與「同場區且同主題」累計判斷
+      // 讀取此客戶專屬 SAGE 辨識與通報標準（若資料庫有設定則同步載入）
+      if (supabaseClient) {
+        try {
+          const { data: clientPolRow } = await supabaseClient
+            .from('sage_client_policies')
+            .select('*')
+            .eq('tenant_id', normTicketCompany)
+            .maybeSingle();
+          if (clientPolRow) {
+            sageClientPoliciesMap.set(normTicketCompany, { ...getDefaultClientSagePolicy(normTicketCompany), ...clientPolRow });
+          }
+        } catch (_e) {}
+      }
+      const customerSagePolicy = getClientSagePolicy(normTicketCompany);
+      const clientWindowMin = Math.max(1, Number(customerSagePolicy.t3_minutes || 30));
+      const clientSuspectThreshold = Math.max(1, Number(customerSagePolicy.r1_count || 3));
+      const clientSameUnitRequired = customerSagePolicy.same_unit_required !== false;
+
+      // 交給 SAGE 判斷：依該客戶設定之時間窗與場區範圍，進行「同報修人＋同問題」短時間去重與獨立案件累計
       let recentSimilarCount = 0;
       let duplicateExistingTicket = null;
       try {
-        const cutoff30mIso = new Date(Date.now() - 30 * 60 * 1000).toISOString();
+        const cutoffWinIso = new Date(Date.now() - clientWindowMin * 60 * 1000).toISOString();
         const { data: recentRows } = await supabaseClient
           .from('tickets')
           .select('service_id, client_name, email, company_plant, device_model, event_topic, problem_description, created_at, call_time')
           .eq('tenant_id', normTicketCompany)
-          .gte('created_at', cutoff30mIso)
+          .gte('created_at', cutoffWinIso)
           .order('created_at', { ascending: false })
           .limit(100);
         if (Array.isArray(recentRows)) {
@@ -3786,10 +3913,9 @@ ${stepsText}
             return samePerson && sameIssue;
           }) || null;
 
-          // 同一報修人對同一問題在 30 分鐘內只計 1 筆有效代表單，且必須「同場區 AND 同主題」才列入 SAGE 群聚計數
           const distinctReporterKeys = new Set();
           recentRows.forEach(r => {
-            const sameUnit = String(r.company_plant || '').includes(jurisdictionVal) || String(r.company_plant || '') === unitKey;
+            const sameUnit = !clientSameUnitRequired || String(r.company_plant || '').includes(jurisdictionVal) || String(r.company_plant || '') === unitKey;
             const rTopic = r.event_topic || classifySageTopic(`${r.device_model || ''} ${r.problem_description || ''}`);
             const sameTopic = rTopic === eventTopicVal;
             if (sameUnit && sameTopic) {
@@ -3818,7 +3944,13 @@ ${stepsText}
         return;
       }
 
-      const isSuspectedMajorBySage = recentSimilarCount >= 3;
+      const isSuspectedMajorBySage = recentSimilarCount >= clientSuspectThreshold;
+      const computedSageAlertForTicket = recentSimilarCount >= Number(customerSagePolicy.r3_count || 50)
+        ? 'P1'
+        : (recentSimilarCount >= Number(customerSagePolicy.r2_count || 10) ? 'P2' : 'P3');
+      const shouldAutoPublishTicketAlert = isSuspectedMajorBySage
+        && customerSagePolicy.auto_publish_suspect !== false
+        && isAlertAtOrAboveMin(computedSageAlertForTicket, customerSagePolicy.min_publish_alert || 'P2');
       const urgencyLabelMap = { P1: 'P1 緊急', P2: 'P2 一般', P3: 'P3 低' };
       const finalUrgencyText = urgencyLabelMap[urgEval.level] || 'P2 一般';
       const userReportedMulti = String(inquiryContext.impactScope || '').includes('使用者回報多人受影響（待確認）');
@@ -3876,20 +4008,20 @@ ${stepsText}
         // 工單已寫入成功，立即關閉表單並更新畫面；後續通知錯誤獨立捕捉，絕不誤報為「工單寫入失敗」
         window.closeTicketModal();
         let notifyWarnLine = '';
-        if (isSuspectedMajorBySage && typeof window.notifyIncidentTransitionByMail === 'function') {
+        if (shouldAutoPublishTicketAlert && typeof window.notifyIncidentTransitionByMail === 'function') {
           try {
             await window.notifyIncidentTransitionByMail({
-              id: `${normTicketCompany}__${eventTopicVal}__30M`,
+              id: `${normTicketCompany}__${eventTopicVal}__${clientWindowMin}M`,
               tenantId: normTicketCompany,
-              topic: `疑似重大事件（30分鐘內同場區同類案件達 ${recentSimilarCount} 筆）：${eventTopicVal}`,
-              unit: `${normTicketCompany} (${jurisdictionVal})`,
-              alertLevel: 'P1',
+              topic: `疑似共同事件（${clientWindowMin}分鐘內同類案件達 ${recentSimilarCount} 筆／門檻 ${clientSuspectThreshold} 筆）：${eventTopicVal}`,
+              unit: clientSameUnitRequired ? `${normTicketCompany} (${jurisdictionVal})` : `${normTicketCompany}（全院區／跨廠區）`,
+              alertLevel: computedSageAlertForTicket,
               ruleCode: 'C9',
               state: 'SUSPECT',
               tickets: [ticketPayload],
               chats: [],
-              rootCauseHypothesis: `30 分鐘內同單位且同主題已有 ${recentSimilarCount} 張獨立案件，由 SAGE 判定為疑似重大事件`
-            }, `SAGE 疑似重大事件（30分內同場區同類 ${recentSimilarCount} 筆）`);
+              rootCauseHypothesis: `依「${normTicketCompany}」專屬規範（${clientWindowMin} 分鐘內達 ${clientSuspectThreshold} 筆），目前已累計 ${recentSimilarCount} 張獨立案件`
+            }, `依客戶規範自動發佈事件通知（${clientWindowMin}分內同類 ${recentSimilarCount} 筆）`);
           } catch (mailErr) {
             console.warn("工單已建立，但值班通知發送異常:", mailErr);
             notifyWarnLine = `<br><span class="text-amber-700">⚠️ 案件已成功存檔，但自動值班通知信觸發異常（${escapeHtml(mailErr?.message || '通知未送出')}），請勿重複建單。</span>`;
@@ -5439,6 +5571,21 @@ ${stepsText}
         sel.value = 'ALL';
         sageSelectedClient = 'ALL';
       }
+
+      const polSel = document.getElementById('sagePolicyTenantSelect');
+      if (polSel) {
+        const prevPol = sageSelectedClient !== 'ALL' ? sageSelectedClient : (sageActivePolicyTenant || polSel.value || 'DEFAULT_CLIENT');
+        polSel.innerHTML = '<option value="DEFAULT_CLIENT">預設通用規範（未指定專屬設定之客戶）</option>' +
+          sorted.map(c => `<option value="${c.replace(/"/g, '&quot;')}">${c}</option>`).join('');
+        if (prevPol === 'DEFAULT_CLIENT' || sorted.includes(prevPol)) {
+          polSel.value = prevPol;
+          sageActivePolicyTenant = prevPol;
+        } else {
+          polSel.value = 'DEFAULT_CLIENT';
+          sageActivePolicyTenant = 'DEFAULT_CLIENT';
+        }
+        syncPolicyFormFromObject(getClientSagePolicy(sageActivePolicyTenant));
+      }
     }
 
     window.handleSageClientChange = async function(clientVal) {
@@ -5491,22 +5638,272 @@ ${stepsText}
       return { hasRecovery, isGenericOnly };
     }
 
-    function getSageRuleThresholds() {
-      const t1 = Math.max(1, Number(document.getElementById('cfg_t1')?.value || 4320));
-      const t2 = Math.max(1, Number(document.getElementById('cfg_t2')?.value || 1440));
-      const t3 = Math.max(1, Number(document.getElementById('cfg_t3')?.value || 60));
-      const r0 = Math.max(1, Number(document.getElementById('cfg_r0')?.value || 1));
-      const r1 = Math.max(r0, Number(document.getElementById('cfg_r1')?.value || 3));
-      const r2 = Math.max(r1, Number(document.getElementById('cfg_r2')?.value || 10));
-      const r3 = Math.max(r2, Number(document.getElementById('cfg_r3')?.value || 50));
-      return { t1, t2, t3, r0, r1, r2, r3 };
+    const SAGE_CLIENT_POLICIES_STORAGE_KEY = 'sage_client_policies_map_v1';
+    let sageClientPoliciesMap = new Map();
+    let sageActivePolicyTenant = 'DEFAULT_CLIENT';
+
+    function getDefaultClientSagePolicy(tenantId = 'DEFAULT_CLIENT') {
+      return {
+        tenant_id: tenantId,
+        profile_name: tenantId === 'DEFAULT_CLIENT' ? '預設通用通報規範' : `${tenantId} 專屬通報規範`,
+        t1_minutes: 4320,
+        t2_minutes: 1440,
+        t3_minutes: 60,
+        r0_count: 1,
+        r1_count: 3,
+        r2_count: 10,
+        r3_count: 50,
+        same_unit_required: true,
+        auto_publish_suspect: true,
+        auto_publish_confirmed: true,
+        min_publish_alert: 'P2',
+        rule_matrix: SAGE_RULE_MATRIX_DEFAULTS.map(r => ({ ...r })),
+        alert_dispatch_matrix: {
+          P1: { auto_send: true, channel: 'Email + Teams + 簡訊' },
+          P2: { auto_send: true, channel: 'Email 即時通知' },
+          P3: { auto_send: true, channel: 'Email Daily Report' },
+          P4: { auto_send: true, channel: '儀表板提示' },
+          P5: { auto_send: false, channel: '不通知' }
+        },
+        mail_recipients: '',
+        mail_cc: '',
+        webhook_url: ''
+      };
+    }
+
+    function loadLocalSageClientPolicies() {
+      try {
+        const raw = localStorage.getItem(SAGE_CLIENT_POLICIES_STORAGE_KEY);
+        if (raw) {
+          const obj = JSON.parse(raw);
+          Object.keys(obj || {}).forEach(k => {
+            sageClientPoliciesMap.set(k, { ...getDefaultClientSagePolicy(k), ...obj[k] });
+          });
+        }
+      } catch (_e) {}
+    }
+
+    function persistLocalSageClientPolicies() {
+      try {
+        const obj = {};
+        sageClientPoliciesMap.forEach((v, k) => { obj[k] = v; });
+        localStorage.setItem(SAGE_CLIENT_POLICIES_STORAGE_KEY, JSON.stringify(obj));
+      } catch (_e) {}
+    }
+
+    function getClientSagePolicy(tenantId = 'DEFAULT_CLIENT') {
+      if (sageClientPoliciesMap.size === 0) loadLocalSageClientPolicies();
+      const norm = normalizeCompanyName(tenantId) || 'DEFAULT_CLIENT';
+      if (sageClientPoliciesMap.has(norm)) {
+        return sageClientPoliciesMap.get(norm);
+      }
+      if (sageClientPoliciesMap.has('DEFAULT_CLIENT')) {
+        return { ...sageClientPoliciesMap.get('DEFAULT_CLIENT'), tenant_id: norm };
+      }
+      return getDefaultClientSagePolicy(norm);
+    }
+
+    function isAlertAtOrAboveMin(alertLv, minLv) {
+      const rank = { P1: 5, P2: 4, P3: 3, P4: 2, P5: 1 };
+      return (rank[String(alertLv || 'P5').toUpperCase()] || 1) >= (rank[String(minLv || 'P3').toUpperCase()] || 3);
+    }
+
+    function syncPolicyFormFromObject(pol) {
+      if (!pol) return;
+      if (document.getElementById('cfg_t1')) document.getElementById('cfg_t1').value = pol.t1_minutes ?? 4320;
+      if (document.getElementById('cfg_t2')) document.getElementById('cfg_t2').value = pol.t2_minutes ?? 1440;
+      if (document.getElementById('cfg_t3')) document.getElementById('cfg_t3').value = pol.t3_minutes ?? 60;
+      if (document.getElementById('cfg_r0')) document.getElementById('cfg_r0').value = pol.r0_count ?? 1;
+      if (document.getElementById('cfg_r1')) document.getElementById('cfg_r1').value = pol.r1_count ?? 3;
+      if (document.getElementById('cfg_r2')) document.getElementById('cfg_r2').value = pol.r2_count ?? 10;
+      if (document.getElementById('cfg_r3')) document.getElementById('cfg_r3').value = pol.r3_count ?? 50;
+      if (document.getElementById('cfg_same_unit_required')) {
+        document.getElementById('cfg_same_unit_required').value = pol.same_unit_required === false ? 'false' : 'true';
+      }
+      if (document.getElementById('cfg_min_publish_alert')) {
+        document.getElementById('cfg_min_publish_alert').value = pol.min_publish_alert || 'P2';
+      }
+      if (document.getElementById('cfg_auto_publish_suspect')) {
+        document.getElementById('cfg_auto_publish_suspect').checked = pol.auto_publish_suspect !== false;
+      }
+      if (document.getElementById('cfg_auto_publish_confirmed')) {
+        document.getElementById('cfg_auto_publish_confirmed').checked = pol.auto_publish_confirmed !== false;
+      }
+      if (Array.isArray(pol.rule_matrix) && pol.rule_matrix.length > 0) {
+        sageRuleMatrixState = pol.rule_matrix.map(r => ({ ...r }));
+      } else {
+        sageRuleMatrixState = SAGE_RULE_MATRIX_DEFAULTS.map(r => ({ ...r }));
+      }
+      renderSageRuleMatrixTable();
+
+      const disp = pol.alert_dispatch_matrix || getDefaultClientSagePolicy().alert_dispatch_matrix;
+      ['P1', 'P2', 'P3', 'P4', 'P5'].forEach(lv => {
+        const chk = document.getElementById(`disp_auto_${lv}`);
+        const sel = document.getElementById(`disp_chan_${lv}`);
+        if (chk) chk.checked = Boolean(disp[lv]?.auto_send);
+        if (sel && disp[lv]?.channel) sel.value = disp[lv].channel;
+      });
+
+      if (document.getElementById('sage_mail_recipients')) {
+        document.getElementById('sage_mail_recipients').value = pol.mail_recipients || '';
+      }
+      if (document.getElementById('sage_mail_cc')) {
+        document.getElementById('sage_mail_cc').value = pol.mail_cc || '';
+      }
+      if (document.getElementById('sage_mail_webhook_url')) {
+        document.getElementById('sage_mail_webhook_url').value = pol.webhook_url || '';
+      }
+      const tag = document.getElementById('sagePolicyStatusTag');
+      if (tag) {
+        tag.innerText = `目前檢視：${pol.tenant_id === 'DEFAULT_CLIENT' ? '預設通用規範' : pol.tenant_id}（短窗 ${pol.t3_minutes}分 / 門檻 ${pol.r1_count}筆 / 發佈≥${pol.min_publish_alert}）`;
+      }
+    }
+
+    function readPolicyObjectFromForm(tenantId = sageActivePolicyTenant) {
+      const prev = getClientSagePolicy(tenantId);
+      const disp = {};
+      ['P1', 'P2', 'P3', 'P4', 'P5'].forEach(lv => {
+        disp[lv] = {
+          auto_send: Boolean(document.getElementById(`disp_auto_${lv}`)?.checked ?? prev.alert_dispatch_matrix?.[lv]?.auto_send),
+          channel: String(document.getElementById(`disp_chan_${lv}`)?.value || prev.alert_dispatch_matrix?.[lv]?.channel || 'Email 即時通知')
+        };
+      });
+      return {
+        ...prev,
+        tenant_id: tenantId,
+        t1_minutes: Math.max(1, Number(document.getElementById('cfg_t1')?.value || prev.t1_minutes || 4320)),
+        t2_minutes: Math.max(1, Number(document.getElementById('cfg_t2')?.value || prev.t2_minutes || 1440)),
+        t3_minutes: Math.max(1, Number(document.getElementById('cfg_t3')?.value || prev.t3_minutes || 60)),
+        r0_count: Math.max(1, Number(document.getElementById('cfg_r0')?.value || prev.r0_count || 1)),
+        r1_count: Math.max(1, Number(document.getElementById('cfg_r1')?.value || prev.r1_count || 3)),
+        r2_count: Math.max(1, Number(document.getElementById('cfg_r2')?.value || prev.r2_count || 10)),
+        r3_count: Math.max(1, Number(document.getElementById('cfg_r3')?.value || prev.r3_count || 50)),
+        same_unit_required: (document.getElementById('cfg_same_unit_required')?.value ?? String(prev.same_unit_required)) !== 'false',
+        min_publish_alert: String(document.getElementById('cfg_min_publish_alert')?.value || prev.min_publish_alert || 'P2'),
+        auto_publish_suspect: Boolean(document.getElementById('cfg_auto_publish_suspect')?.checked ?? prev.auto_publish_suspect),
+        auto_publish_confirmed: Boolean(document.getElementById('cfg_auto_publish_confirmed')?.checked ?? prev.auto_publish_confirmed),
+        rule_matrix: sageRuleMatrixState.map(r => ({ ...r })),
+        alert_dispatch_matrix: disp,
+        mail_recipients: String(document.getElementById('sage_mail_recipients')?.value ?? prev.mail_recipients ?? '').trim(),
+        mail_cc: String(document.getElementById('sage_mail_cc')?.value ?? prev.mail_cc ?? '').trim(),
+        webhook_url: String(document.getElementById('sage_mail_webhook_url')?.value ?? prev.webhook_url ?? '').trim()
+      };
+    }
+
+    window.handleSagePolicyTenantChange = function(tenantVal) {
+      sageActivePolicyTenant = normalizeCompanyName(tenantVal) || 'DEFAULT_CLIENT';
+      const pol = getClientSagePolicy(sageActivePolicyTenant);
+      syncPolicyFormFromObject(pol);
+    };
+
+    window.applySagePolicyPreset = function() {
+      const preset = document.getElementById('sagePolicyPresetSelect')?.value || '';
+      if (!preset) return;
+      const cur = readPolicyObjectFromForm(sageActivePolicyTenant);
+      if (preset === 'HOSPITAL') {
+        Object.assign(cur, {
+          t3_minutes: 30, t2_minutes: 720, t1_minutes: 2880,
+          r0_count: 1, r1_count: 3, r2_count: 8, r3_count: 25,
+          same_unit_required: true, min_publish_alert: 'P2',
+          auto_publish_suspect: true, auto_publish_confirmed: true
+        });
+      } else if (preset === 'ENTERPRISE') {
+        Object.assign(cur, {
+          t3_minutes: 60, t2_minutes: 1440, t1_minutes: 4320,
+          r0_count: 1, r1_count: 5, r2_count: 15, r3_count: 50,
+          same_unit_required: false, min_publish_alert: 'P2',
+          auto_publish_suspect: true, auto_publish_confirmed: true
+        });
+      } else if (preset === 'MANUFACTURING') {
+        Object.assign(cur, {
+          t3_minutes: 20, t2_minutes: 480, t1_minutes: 1440,
+          r0_count: 1, r1_count: 2, r2_count: 6, r3_count: 20,
+          same_unit_required: true, min_publish_alert: 'P3',
+          auto_publish_suspect: true, auto_publish_confirmed: true
+        });
+      }
+      sageClientPoliciesMap.set(sageActivePolicyTenant, cur);
+      persistLocalSageClientPolicies();
+      syncPolicyFormFromObject(cur);
+    };
+
+    window.saveClientSagePolicyToSupabase = async function() {
+      const pol = readPolicyObjectFromForm(sageActivePolicyTenant);
+      sageClientPoliciesMap.set(sageActivePolicyTenant, pol);
+      persistLocalSageClientPolicies();
+      syncPolicyFormFromObject(pol);
+
+      const btn = document.getElementById('btnSaveClientSagePolicy');
+      if (btn) {
+        btn.innerText = '儲存中...';
+        btn.disabled = true;
+      }
+      try {
+        if (supabaseClient) {
+          const { error: polErr } = await supabaseClient
+            .from('sage_client_policies')
+            .upsert([{
+              tenant_id: pol.tenant_id,
+              profile_name: `${pol.tenant_id} 專屬通報規範`,
+              t1_minutes: pol.t1_minutes,
+              t2_minutes: pol.t2_minutes,
+              t3_minutes: pol.t3_minutes,
+              r0_count: pol.r0_count,
+              r1_count: pol.r1_count,
+              r2_count: pol.r2_count,
+              r3_count: pol.r3_count,
+              same_unit_required: pol.same_unit_required,
+              auto_publish_suspect: pol.auto_publish_suspect,
+              min_publish_alert: pol.min_publish_alert,
+              rule_matrix: pol.rule_matrix,
+              alert_dispatch_matrix: pol.alert_dispatch_matrix,
+              mail_recipients: pol.mail_recipients,
+              mail_cc: pol.mail_cc,
+              webhook_url: pol.webhook_url,
+              updated_by: currentUser?.name || 'Admin',
+              updated_at: new Date().toISOString()
+            }], { onConflict: 'tenant_id' });
+          if (polErr) {
+            alert(`⚠️ 已暫存於本機瀏覽器，但寫入資料庫失敗（請確認已執行最新 SQL 建立 sage_client_policies 表）：${polErr.message}`);
+            return;
+          }
+        }
+        alert(`✅ 已儲存「${pol.tenant_id === 'DEFAULT_CLIENT' ? '預設通用規範' : pol.tenant_id}」的事件辨識與通報發佈標準！`);
+        await window.fetchSageIncidentsFromSupabase();
+      } finally {
+        if (btn) {
+          btn.innerText = '💾 儲存此客戶辨識與通報設定';
+          btn.disabled = false;
+        }
+      }
+    };
+
+    function getSageRuleThresholds(tenantId = null) {
+      const targetTenant = tenantId || (sageSelectedClient !== 'ALL' ? sageSelectedClient : sageActivePolicyTenant);
+      const pol = getClientSagePolicy(targetTenant);
+      const t1 = Math.max(1, Number(pol?.t1_minutes || 4320));
+      const t2 = Math.max(1, Number(pol?.t2_minutes || 1440));
+      const t3 = Math.max(1, Number(pol?.t3_minutes || 60));
+      const r0 = Math.max(1, Number(pol?.r0_count || 1));
+      const r1 = Math.max(r0, Number(pol?.r1_count || 3));
+      const r2 = Math.max(r1, Number(pol?.r2_count || 10));
+      const r3 = Math.max(r2, Number(pol?.r3_count || 50));
+      return {
+        t1, t2, t3, r0, r1, r2, r3,
+        same_unit_required: pol?.same_unit_required !== false,
+        min_publish_alert: pol?.min_publish_alert || 'P2',
+        auto_publish_suspect: pol?.auto_publish_suspect !== false,
+        auto_publish_confirmed: pol?.auto_publish_confirmed !== false,
+        rule_matrix: Array.isArray(pol?.rule_matrix) && pol.rule_matrix.length > 0 ? pol.rule_matrix : sageRuleMatrixState,
+        alert_dispatch_matrix: pol?.alert_dispatch_matrix || getDefaultClientSagePolicy().alert_dispatch_matrix
+      };
     }
 
     function computeAlertLevel(grp) {
       if (sageAlertOverrides.has(grp.id)) {
         return sageAlertOverrides.get(grp.id);
       }
-      const { t1, t2, t3, r0, r1, r2, r3 } = getSageRuleThresholds();
+      const { t1, t2, t3, r0, r1, r2, r3, rule_matrix: tenantMatrix } = getSageRuleThresholds(grp.tenantId);
       const nCount = (grp.matchedNotifications || []).length;
       const tCount = (grp.tickets || []).length;
       const hasSevereNotif = (grp.matchedNotifications || []).some(
@@ -5529,8 +5926,9 @@ ${stepsText}
       if (nCount > 0 && tCount >= r2) return 'P1';
       if (nCount > 0 && tCount >= r0) return 'P2';
 
-      const matchedRule = Array.isArray(sageRuleMatrixState)
-        ? sageRuleMatrixState.find(r => r.window === winCode && r.tier === tierCode && r.category.includes('大量重複案件'))
+      const activeMatrix = Array.isArray(tenantMatrix) && tenantMatrix.length > 0 ? tenantMatrix : sageRuleMatrixState;
+      const matchedRule = Array.isArray(activeMatrix)
+        ? activeMatrix.find(r => r.window === winCode && r.tier === tierCode && r.category.includes('大量重複案件'))
         : null;
       if (matchedRule && ['P1', 'P2', 'P3', 'P4', 'P5'].includes(matchedRule.alert)) {
         return matchedRule.alert;
@@ -5563,14 +5961,15 @@ ${stepsText}
     }
 
     function buildSageClusterKey(tenant, topic, unit, rawTime, isRecovery = false, isPending = false, suffix = '') {
-      const { t3 } = getSageRuleThresholds();
+      const { t3, same_unit_required } = getSageRuleThresholds(tenant);
+      const effectiveUnit = same_unit_required ? unit : `${tenant}（全院區／跨廠區合併）`;
       const winMs = Math.max(1, t3) * 60 * 1000;
       const ms = new Date(rawTime || Date.now()).getTime() || Date.now();
       const dayTag = formatSageDayTag(ms);
       const winBucket = String(Math.floor(ms / winMs));
       const stateTag = isRecovery ? '已恢復' : (isPending ? '待確認' : 'ACTIVE');
       const extra = suffix ? `__${suffix}` : '';
-      return `${tenant}__${topic}__${unit}__${dayTag}__W${winBucket}__${stateTag}${extra}`;
+      return `${tenant}__${topic}__${effectiveUnit}__${dayTag}__W${winBucket}__${stateTag}${extra}`;
     }
 
     function buildRuleCandidateGroups(ticketsRows = [], chatRows = [], notifRows = []) {
@@ -5947,6 +6346,19 @@ ${stepsText}
         return;
       }
       try {
+        loadLocalSageClientPolicies();
+        try {
+          const { data: polRows } = await supabaseClient.from('sage_client_policies').select('*').limit(100);
+          if (Array.isArray(polRows)) {
+            polRows.forEach(pr => {
+              if (pr?.tenant_id) {
+                sageClientPoliciesMap.set(normalizeCompanyName(pr.tenant_id), { ...getDefaultClientSagePolicy(pr.tenant_id), ...pr });
+              }
+            });
+            persistLocalSageClientPolicies();
+          }
+        } catch (_polFetchErr) {}
+
         const [profRes, tkRes, chRes, incRes, ntfRes] = await Promise.all([
           supabaseClient.from('profiles').select('company, status').limit(300),
           supabaseClient.from('tickets').select('*').order('created_at', { ascending: false }).limit(150),
@@ -6049,7 +6461,13 @@ ${stepsText}
     };
 
     window.saveSageRuleConfig = function() {
-      // 保留最新 T/R 參數設定於畫面狀態
+      const pol = readPolicyObjectFromForm(sageActivePolicyTenant);
+      sageClientPoliciesMap.set(sageActivePolicyTenant, pol);
+      persistLocalSageClientPolicies();
+      const tag = document.getElementById('sagePolicyStatusTag');
+      if (tag) {
+        tag.innerText = `未儲存變更：${pol.tenant_id === 'DEFAULT_CLIENT' ? '預設通用規範' : pol.tenant_id}（短窗 ${pol.t3_minutes}分 / 門檻 ${pol.r1_count}筆 / 發佈≥${pol.min_publish_alert}）`;
+      }
       renderSageRuleMatrixTable();
     };
 
@@ -6221,6 +6639,16 @@ ${stepsText}
           sageConfirmedIds.delete(groupId);
           alert("❌ 審核寫入失敗，已保留待審核狀態供重試：" + err.message);
           return;
+        }
+      }
+      if (target) {
+        const clientPol = getClientSagePolicy(target.tenantId);
+        const dispRule = clientPol?.alert_dispatch_matrix?.[alertVal] || { auto_send: true, channel: 'Email 即時通知' };
+        if (clientPol?.auto_publish_confirmed !== false && dispRule.auto_send && dispRule.channel !== '不通知') {
+          await window.notifyIncidentTransitionByMail(
+            { ...target, state: 'CONFIRMED', alertLevel: alertVal },
+            `已確認共同事件（管道：${dispRule.channel}）`
+          );
         }
       }
       await window.fetchSageIncidentsFromSupabase();
@@ -6469,9 +6897,11 @@ ${stepsText}
 
     function collectRelatedEmailsForGroup(grp, profileRows = []) {
       const emails = new Set();
+      const clientPol = getClientSagePolicy(grp?.tenantId || 'DEFAULT_CLIENT');
       const cfg = getSageMailConfig();
-      if (cfg.to) {
-        cfg.to.split(/[,;，；\s]+/).map(s => s.trim()).filter(e => e.includes('@')).forEach(e => emails.add(e));
+      const rawTo = clientPol?.mail_recipients || cfg.to || '';
+      if (rawTo) {
+        rawTo.split(/[,;，；\s]+/).map(s => s.trim()).filter(e => e.includes('@')).forEach(e => emails.add(e));
       }
       (grp?.tickets || []).forEach(t => {
         const em = String(t.email || '').trim();
@@ -6501,8 +6931,12 @@ ${stepsText}
 
     window.notifyIncidentTransitionByMail = async function(grp, transitionLabel = '案件轉為事件') {
       if (!grp) return;
+      const clientPol = getClientSagePolicy(grp?.tenantId || 'DEFAULT_CLIENT');
       const cfg = getSageMailConfig();
       if (cfg.enabled === false) return;
+      const alertLv = String(grp.alertLevel || 'P3').toUpperCase();
+      const dispRule = clientPol?.alert_dispatch_matrix?.[alertLv] || { auto_send: true, channel: 'Email 即時通知' };
+      if (dispRule.channel === '不通知') return;
 
       let profList = typeof adminProfilesCache !== 'undefined' ? adminProfilesCache : [];
       if ((!profList || profList.length === 0) && supabaseClient) {
@@ -6513,9 +6947,11 @@ ${stepsText}
       }
 
       const toList = collectRelatedEmailsForGroup(grp, profList);
-      const ccList = cfg.cc ? cfg.cc.split(/[,;，；\s]+/).map(s => s.trim()).filter(e => e.includes('@')) : [];
+      const rawCc = clientPol?.mail_cc || cfg.cc || '';
+      const ccList = rawCc ? rawCc.split(/[,;，；\s]+/).map(s => s.trim()).filter(e => e.includes('@')) : [];
+      const activeWebhook = clientPol?.webhook_url || cfg.webhookUrl || '';
       const ticketIds = (grp.tickets || []).map(t => t.service_id).filter(Boolean).join('、') || '無';
-      const subject = `【SAGE 事件通知｜${grp.alertLevel || 'P3'}】${transitionLabel}：${grp.topic}（${grp.tenantId || 'DEFAULT_CLIENT'}）`;
+      const subject = `【SAGE 事件通知｜${alertLv}｜${dispRule.channel}】${transitionLabel}：${grp.topic}（${grp.tenantId || 'DEFAULT_CLIENT'}）`;
       const bodyText = [
         `您好，以下報修案件已轉為事件，請相關人員協助追蹤與處置：`,
         ``,
@@ -6531,9 +6967,9 @@ ${stepsText}
 
       const statusEl = document.getElementById('sageMailDispatchStatus');
 
-      if (cfg.webhookUrl) {
+      if (activeWebhook) {
         try {
-          const res = await fetchWithTimeout(cfg.webhookUrl, {
+          const res = await fetchWithTimeout(activeWebhook, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
