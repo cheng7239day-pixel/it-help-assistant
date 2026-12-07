@@ -3213,6 +3213,13 @@
 
       if (!inquiryContext.originalProblem) {
         inquiryContext.originalProblem = q;
+        inquiryContext.currentRequestId = null;
+      } else if (!inActiveStepGuidance && !inPendingFollowup && !inquiryContext.disambiguationShown) {
+        // 切換為新的獨立問題時重設 request_id，避免不同問題誤用同一請求識別碼
+        inquiryContext.originalProblem = q;
+        inquiryContext.supplementaryInfo = [];
+        inquiryContext.suggestedSteps = [];
+        inquiryContext.currentRequestId = null;
       } else {
         inquiryContext.supplementaryInfo.push(q);
       }
@@ -3578,15 +3585,21 @@
     window.handleStepResolved = function(isResolved) {
       if (isResolved) {
         const sopId = activeGuidance.sop ? activeGuidance.sop.sop_id : 'GENERAL';
+        const quotedIds = Array.isArray(inquiryContext.actualQuotedSopIds) && inquiryContext.actualQuotedSopIds.length > 0
+          ? inquiryContext.actualQuotedSopIds
+          : (sopId && !['NO_MATCH', 'GROQ-SYMPTOM', 'GROQ-IMG', 'GROQ-DEEP', 'GENERAL-FALLBACK', 'RAG-CTX', 'GENERAL'].includes(String(sopId)) ? [String(sopId)] : []);
+        const resolvedAtIso = new Date().toISOString();
         window.updateXiaoweiMood('cheer', `「太棒了！順利排除障礙，小威太開心啦！🎉」`);
-        const msg = `太棒了！很高興順利為您排除障礙 🎉 本次諮詢紀錄（${sopId}）已完整歸檔，祝您工作順心！`;
+        const msg = `太棒了！很高興順利為您排除障礙 🎉 本次諮詢紀錄（Session: ${currentSessionId}｜引用 SOP: ${quotedIds.length > 0 ? quotedIds.join(', ') : sopId}）已完整歸檔（未建立報修工單），祝您工作順心！`;
         window.appendUserChat('ai', msg);
-        window.logChatToSupabase('ai', `[自解成功][SOP:${sopId}] ${msg}`);
+        window.logChatToSupabase('ai', `[自解成功][RESOLVED][Session:${currentSessionId}][SOP:${quotedIds.join(',') || sopId}][At:${resolvedAtIso}] ${msg}`);
         window.speak("太棒了！很高興順利為您排除障礙，祝您工作順心！");
 
-        if (activeGuidance.sop && activeGuidance.sop.sop_id && !activeGuidance.sop.sop_id.startsWith('GROQ-')) {
-          autoLearnNewKeywordToSupabase(activeGuidance.sop.sop_id, inquiryContext.originalProblem);
-        }
+        quotedIds.forEach(qid => {
+          if (qid && !String(qid).startsWith('GROQ-')) {
+            autoLearnNewKeywordToSupabase(qid, inquiryContext.originalProblem);
+          }
+        });
         activeGuidance = { sop: null, steps: [], currentStepIndex: 0 };
       } else {
         const elapsedSec = activeGuidance.stepStartTime ? Math.round((Date.now() - activeGuidance.stepStartTime) / 1000) : 999;
@@ -3817,6 +3830,15 @@ ${stepsText}
 
     let isSubmittingTicket = false;
 
+    function buildProblemDedupKey(text) {
+      return String(text || '')
+        .trim()
+        .toLowerCase()
+        .replace(/^(?:使用者確認情境|追問確認|查閱 sop 操作指引)[:：]?\s*/g, '')
+        .replace(/\s+/g, ' ')
+        .slice(0, 100);
+    }
+
     window.confirmSubmitTicket = async function() {
       if (isSubmittingTicket) return;
       if (!supabaseClient) {
@@ -3864,11 +3886,15 @@ ${stepsText}
 
             const reporterName = document.getElementById('simple_name').value.trim();
       const reporterEmail = document.getElementById('simple_email').value.trim().toLowerCase();
-      const problemFingerprint = String(inquiryContext.originalProblem || document.getElementById('simple_problem').value || '')
-        .trim()
-        .toLowerCase()
-        .replace(/\s+/g, ' ')
-        .slice(0, 80);
+      const rawIssueText = inquiryContext.originalProblem || document.getElementById('simple_problem').value || '';
+      const problemFingerprint = buildProblemDedupKey(rawIssueText);
+
+      // 同一次請求沿用固定的 request_id（支援連點、逾時重送及重新整理後重送）；不同問題則產生新的 request_id
+      if (!inquiryContext.currentRequestId) {
+        const randReq = Math.random().toString(36).slice(2, 7).toUpperCase();
+        inquiryContext.currentRequestId = `REQ-${currentSessionId}-${randReq}`;
+      }
+      const requestId = inquiryContext.currentRequestId;
 
       // 讀取此客戶專屬 SAGE 辨識與通報標準（若資料庫有設定則同步載入）
       if (supabaseClient) {
@@ -3888,44 +3914,45 @@ ${stepsText}
       const clientSuspectThreshold = Math.max(1, Number(customerSagePolicy.r1_count || 3));
       const clientSameUnitRequired = customerSagePolicy.same_unit_required !== false;
 
-      // 交給 SAGE 判斷：依該客戶設定之時間窗與場區範圍，進行「同報修人＋同問題」短時間去重與獨立案件累計
+      // 依同一次請求的 request_id 判斷重送；不同問題即使同人、同主題、同時間窗也各自獨立成單、不誤合併
       let recentSimilarCount = 0;
       let duplicateExistingTicket = null;
       try {
+        const { data: sameReqRows } = await supabaseClient
+          .from('tickets')
+          .select('service_id, request_id, problem_description, created_at, call_time')
+          .eq('request_id', requestId)
+          .order('created_at', { ascending: false })
+          .limit(5);
+        if (Array.isArray(sameReqRows) && sameReqRows.length > 0) {
+          duplicateExistingTicket = sameReqRows[0];
+        }
+
         const cutoffWinIso = new Date(Date.now() - clientWindowMin * 60 * 1000).toISOString();
         const { data: recentRows } = await supabaseClient
           .from('tickets')
-          .select('service_id, client_name, email, company_plant, device_model, event_topic, problem_description, created_at, call_time')
+          .select('service_id, request_id, client_name, email, company_plant, device_model, event_topic, problem_description, created_at, call_time')
           .eq('tenant_id', normTicketCompany)
           .gte('created_at', cutoffWinIso)
           .order('created_at', { ascending: false })
           .limit(100);
         if (Array.isArray(recentRows)) {
           const unitKey = `${normTicketCompany} (${jurisdictionVal})`;
-          const dedupCutoffMs = Date.now() - 60 * 1000;
-          duplicateExistingTicket = recentRows.find(r => {
-            const rMs = new Date(r.created_at || r.call_time || 0).getTime();
-            if (!rMs || rMs < dedupCutoffMs) return false;
-            const samePerson = (reporterEmail && String(r.email || '').trim().toLowerCase() === reporterEmail)
-              || (reporterName && String(r.client_name || '').trim() === reporterName);
-            const rDescNorm = String(r.problem_description || '').toLowerCase();
-            const sameIssue = problemFingerprint && (rDescNorm.includes(problemFingerprint) || (r.event_topic || '') === eventTopicVal);
-            return samePerson && sameIssue;
-          }) || null;
-
-          const distinctReporterKeys = new Set();
+          const uniqueTicketIds = new Set();
           recentRows.forEach(r => {
             const sameUnit = !clientSameUnitRequired || String(r.company_plant || '').includes(jurisdictionVal) || String(r.company_plant || '') === unitKey;
             const rTopic = r.event_topic || classifySageTopic(`${r.device_model || ''} ${r.problem_description || ''}`);
             const sameTopic = rTopic === eventTopicVal;
-            if (sameUnit && sameTopic) {
-              const whoKey = String(r.email || r.client_name || r.service_id || '').trim().toLowerCase();
-              distinctReporterKeys.add(whoKey);
+            if (sameUnit && sameTopic && r.service_id) {
+              uniqueTicketIds.add(String(r.service_id));
             }
           });
-          const currentReporterKey = (reporterEmail || reporterName || sId).toLowerCase();
-          distinctReporterKeys.add(currentReporterKey);
-          recentSimilarCount = distinctReporterKeys.size;
+          if (!duplicateExistingTicket) {
+            uniqueTicketIds.add(sId);
+          }
+          recentSimilarCount = uniqueTicketIds.size;
+        } else {
+          recentSimilarCount = 1;
         }
       } catch (_recentErr) {
         recentSimilarCount = 1;
@@ -3938,9 +3965,9 @@ ${stepsText}
           confirmBtn.disabled = false;
         }
         window.closeTicketModal();
-        const dedupMsg = `ℹ️ <b>偵測到 60 秒內重複送出相同報修，已自動合併為既有案件：</b><br>既有服務編號：<span class="font-mono text-indigo-900 font-bold">${escapeHtml(duplicateExistingTicket.service_id)}</span><br>不會重複建單或誤觸發 SAGE 重大事件警報。`;
+        const dedupMsg = `ℹ️ <b>偵測到相同請求識別碼（${escapeHtml(requestId)}）重送，已查回原單：</b><br>既有服務編號：<span class="font-mono text-indigo-900 font-bold">${escapeHtml(duplicateExistingTicket.service_id)}</span><br>不會重複建單，也不會增加事件計數。`;
         window.appendUserChat('ai', dedupMsg);
-        window.logChatToSupabase('ai', `[短時間重送去重] 沿用既有單號：${duplicateExistingTicket.service_id}`);
+        window.logChatToSupabase('ai', `[同請求識別碼重送去重][${requestId}] 沿用原單：${duplicateExistingTicket.service_id}`);
         return;
       }
 
@@ -3966,6 +3993,7 @@ ${stepsText}
 
       const ticketPayload = {
         service_id: sId,
+        request_id: requestId,
         trace_id: traceId,
         session_id: currentSessionId,
         grounded_sop_ids: groundedIds,
@@ -6655,13 +6683,13 @@ ${stepsText}
     };
 
     window.dismissSageGroup = async function(groupId) {
-      sageDismissedIds.add(groupId);
       const reasonInput = document.getElementById(`auditReasonInput_${CSS.escape(groupId)}`);
-      const reason = reasonInput ? reasonInput.value.trim() : '人工排除為獨立個案';
+      const reason = reasonInput ? reasonInput.value.trim() : (sageAuditReasons.get(groupId) || '人工排除為獨立個案');
+      if (reason) sageAuditReasons.set(groupId, reason);
       const target = sageGroups.find(g => g.id === groupId);
       if (supabaseClient && target) {
         try {
-          await supabaseClient.from('sage_incidents').upsert([{
+          const { data: savedRows, error: disErr } = await supabaseClient.from('sage_incidents').upsert([{
             tenant_id: target.tenantId || (sageSelectedClient !== 'ALL' ? sageSelectedClient : 'DEFAULT_CLIENT'),
             group_key: target.id,
             topic: target.topic,
@@ -6679,11 +6707,21 @@ ${stepsText}
             chat_count: target.chats.length,
             confirmed_by: currentUser?.name || 'Admin',
             confirmed_at: new Date().toISOString()
-          }], { onConflict: 'tenant_id,group_key' });
+          }], { onConflict: 'tenant_id,group_key' }).select();
+          if (disErr || (Array.isArray(savedRows) && savedRows.length === 0 && !disErr)) {
+            const errMsg = disErr?.message || '資料庫未回傳成功寫入紀錄';
+            if (reasonInput) reasonInput.value = reason;
+            alert("❌ 駁回寫入失敗，已還原狀態並保留理由，請重試：" + errMsg);
+            return;
+          }
         } catch (err) {
-          console.warn("寫入 sage_incidents 排除狀態異常:", err);
+          if (reasonInput) reasonInput.value = reason;
+          alert("❌ 駁回寫入失敗，已還原狀態並保留理由，請重試：" + (err?.message || err));
+          return;
         }
       }
+      sageDismissedIds.add(groupId);
+      sageConfirmedIds.delete(groupId);
       await window.fetchSageIncidentsFromSupabase();
     };
 
