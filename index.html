@@ -3061,6 +3061,26 @@
     }
 
 
+    function isPowerOrPhysicalHardwareQuery(queryText = '') {
+      const q = String(queryText).toLowerCase();
+      return /(開機|過電|通電|沒電|電源|插座|螢幕|黑屏|無畫面|no signal|燈號|紅燈|藍屏|bsod|卡紙|出紙|碳粉|讀卡機|插卡|網路線|網點|主機|筆電|印表機|條碼|標籤|硬體|當機|卡死|無回應)/.test(q);
+    }
+
+    function buildDefinitionFallbackHtml(queryText = '') {
+      const term = String(queryText || '').trim().replace(/^(什麼是|何謂|什麼叫|請問什麼是)/i, '').replace(/(是什麼|是什麼意思|的定義|是幹嘛的|是做什麼的)$/i, '').trim() || '該名詞';
+      const safeTerm = escapeHtml(term);
+      return `
+        <div class="bg-amber-50/90 p-3 rounded-xl border border-amber-300 text-slate-800 text-xs leading-relaxed shadow-sm space-y-1.5">
+          <div class="font-bold text-amber-950 flex items-center gap-1">
+            <span>📖</span> 概念說明（AI 服務暫時無法連線，已切換為安全防呆模式）
+          </div>
+          <div>您詢問的是「<b>${safeTerm}</b>」的概念或指令用途，這屬於<b>名詞／功能說明</b>而非設備故障，因此不套用硬體電源排查步驟。</div>
+          <div class="text-slate-600">建議您先確認該項目所屬的系統或工具文件；若您實際遇到的是特定設備或系統無法運作，請直接描述「<b>設備／系統名稱＋實際異常現象或錯誤訊息</b>」。</div>
+        </div><br>
+        請問上述說明是否已解答您的疑問？
+      `;
+    }
+
     function buildSymptomTroubleshootingSteps(queryText = '') {
       const q = String(queryText).toLowerCase();
       const shortQ = String(queryText || '').trim().slice(0, 28) || '目前問題';
@@ -3084,6 +3104,13 @@
           "第 1 步（確認基礎連線）：先確認本機網路連線正常，並檢查讀卡機燈號與卡片插入狀態是否正確。",
           "第 2 步（承接第 1 步無痕視窗與元件測試）：在連線與讀卡機狀態正常的前提下，改用瀏覽器「無痕視窗」開啟目標網站並測試登入，避免直接清除全部瀏覽器紀錄。",
           "第 3 步（承接第 2 步異常留存與報修）：若無痕視窗仍無法登入或多人同時發生，請記錄錯誤畫面或訊息並點選「直接報修」由資訊室協助。"
+        ];
+      }
+      if (!isPowerOrPhysicalHardwareQuery(q)) {
+        return [
+          `第 1 步（確認「${shortQ}」的觸發條件與畫面提示）：先記錄操作「${shortQ}」時的前置條件、帳號／權限狀態與任何提示訊息，不需先檢查硬體電源。`,
+          `第 2 步（承接第 1 步重試或切換環境）：在確認操作條件無誤後，重新開啟對應功能／頁面或改以無痕／重新登入方式再測試一次「${shortQ}」。`,
+          `第 3 步（承接第 2 步確認結果與報修）：若完成上述操作後「${shortQ}」仍未排除，請點選下方「直接報修」，小威會將您的操作情境與紀錄一併帶入。`
         ];
       }
       return [
@@ -3445,6 +3472,13 @@
       const groqResult = await askGroqForTroubleshooting(combinedQuery, inquiryContext.retrievedCandidates, isDef);
 
       if (groqResult && groqResult.match_status === 'NO_MATCH') {
+        if (isDef) {
+          const fallbackDefHtml = buildDefinitionFallbackHtml(inquiryContext.originalProblem);
+          window.updateXiaoweiMood('idle', '「這屬於概念說明，小威不會套用故障排除步驟喔！」');
+          window.appendUserChat('ai', fallbackDefHtml, true, 'definition_action');
+          window.logChatToSupabase('ai', `[名詞防呆回覆] ${inquiryContext.originalProblem}`);
+          return;
+        }
         const hasLlmGuidance = Boolean((groqResult.steps && groqResult.steps.length > 0) || (groqResult.text && String(groqResult.text).trim()));
         if (hasLlmGuidance) {
           const llmSteps = (Array.isArray(groqResult.steps) && groqResult.steps.length > 0)
@@ -3543,7 +3577,14 @@
           setTimeout(() => presentCurrentStep(), 300);
         }
       } else {
-        // 3. 若 Groq 外部請求被擋或逾時，依使用者問題內容產生針對性排查步驟（避免千篇一律）
+        // 3. 若 Groq 外部請求失敗／逾時：名詞問句一律走概念防呆不進排查步驟；其餘情境依問題性質分流
+        if (isDef) {
+          const fallbackDefHtml = buildDefinitionFallbackHtml(inquiryContext.originalProblem);
+          window.updateXiaoweiMood('idle', '「這屬於概念說明，小威不會套用故障排除步驟喔！」');
+          window.appendUserChat('ai', fallbackDefHtml, true, 'definition_action');
+          window.logChatToSupabase('ai', `[名詞防呆回覆-Gateway異常] ${inquiryContext.originalProblem}`);
+          return;
+        }
         window.updateXiaoweiMood('step', '「小威依您的問題內容整理針對性排查步驟！」');
         const symptomSteps = typeof buildSymptomTroubleshootingSteps === 'function'
           ? buildSymptomTroubleshootingSteps(combinedQuery)
