@@ -3258,16 +3258,37 @@
       inquiryContext.userAttempts.push(q);
       extractSlotsFromUserMsg(q);
 
-      // 3. 若目前正在執行逐步故障排除測試，回報不計入追問輪數，保留步驟進度
+      // 3. 若目前正在執行逐步故障排除測試
       if (inActiveStepGuidance) {
-        const curStepNum = activeGuidance.currentStepIndex + 1;
-        const totalSteps = activeGuidance.steps.length;
-        const curStepText = activeGuidance.steps[activeGuidance.currentStepIndex] || '';
-        const feedbackMsg = `已記錄您對「第 ${curStepNum}/${totalSteps} 步」的現場回覆：「${q}」。目前仍停留在<b>第 ${curStepNum}/${totalSteps} 步</b>，請確認是否已排除或進入下一步：`;
-        window.appendUserChat('ai', feedbackMsg, true, 'step_action', [], activeGuidance.sop);
-        window.logChatToSupabase('ai', `[步驟 ${curStepNum}/${totalSteps} 回覆紀錄] ${q}`);
-        window.speak(`已記錄您的回覆，目前仍在第${curStepNum}步：${curStepText}。請問問題是否已解決？`, () => window.startListening());
-        return;
+        const lowerQ = q.toLowerCase();
+        const isOffTopicNonIt = /(病人|病患|看診|掛號|領藥|抽血|打針|發燒|吃飯|天氣|休假|請假)/.test(lowerQ);
+        const isNewQuestion = isDefinitionQuery(q) || (
+          /(電腦|螢幕|印表機|讀卡機|條碼機|標籤機|網路|wifi|vpn|his|ipconfig|密碼|帳號|系統|當機|藍屏|無法)/.test(lowerQ) &&
+          !/(電源|燈號|線材|插座|插緊|重開|測試|一樣|還是|好了|沒反應|沒電)/.test(lowerQ)
+        );
+
+        if (isOffTopicNonIt) {
+          const offTopicMsg = `收到您的訊息「${escapeHtml(q)}」，但這看起來<b>與目前的 IT 設備排查（第 ${activeGuidance.currentStepIndex + 1}/${activeGuidance.steps.length} 步）無關</b>，因此未記錄為測試結果。<br>若要繼續排查電源問題，請點選下方按鈕；若要處理其他 IT 問題，請點右上角「<b>🔄 新問題</b>」。`;
+          window.appendUserChat('ai', offTopicMsg, false);
+          window.logChatToSupabase('ai', `[離題訊息未納入步驟] ${q}`);
+          return;
+        }
+
+        if (isNewQuestion) {
+          window.resetInquiryContext();
+          inquiryContext.originalProblem = q;
+          inquiryContext.userAttempts.push(q);
+          extractSlotsFromUserMsg(q);
+        } else {
+          const curStepNum = activeGuidance.currentStepIndex + 1;
+          const totalSteps = activeGuidance.steps.length;
+          const curStepText = activeGuidance.steps[activeGuidance.currentStepIndex] || '';
+          const feedbackMsg = `已記錄您對「第 ${curStepNum}/${totalSteps} 步」的現場回覆：「${escapeHtml(q)}」。目前仍停留在<b>第 ${curStepNum}/${totalSteps} 步</b>，請確認是否已排除或進入下一步：`;
+          window.appendUserChat('ai', feedbackMsg, true, 'step_action', [], activeGuidance.sop);
+          window.logChatToSupabase('ai', `[步驟 ${curStepNum}/${totalSteps} 回覆紀錄] ${q}`);
+          window.speak(`已記錄您的回覆，目前仍在第${curStepNum}步：${curStepText}。請問問題是否已解決？`, () => window.startListening());
+          return;
+        }
       }
 
       // 追問階段或新問題排查計入追問輪數
